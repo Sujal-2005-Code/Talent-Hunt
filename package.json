@@ -1,0 +1,28 @@
+{
+  "name": "talent-hunt",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Talent Hunt — Discover. Showcase. Get Recognized.",
+  "scripts": {
+    "install:all": "npm install && npm --prefix apps/web install && npm --prefix apps/api install",
+    "dev:web": "npm --prefix apps/web run dev",
+    "dev:api": "npm --prefix apps/api run start:dev",
+    "build": "npm --prefix apps/api run build && npm --prefix apps/web run build",
+    "build:web": "npm --prefix apps/web run build",
+    "build:api": "npm --prefix apps/api run build",
+    "lint": "npm --prefix apps/web run lint && npm --prefix apps/api run lint",
+    "typecheck": "npm --prefix apps/web run typecheck && npm --prefix apps/api run typecheck",
+    "test:web": "npm --prefix apps/web test && npm --prefix apps/web run test:tokens",
+    "test:api": "npm --prefix apps/api test",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,js,jsx,mjs,json,css,md}\" \"*.{json,md}\"",
+    "format:check": "prettier --check \"apps/**/*.{ts,tsx,js,jsx,mjs,json,css,md}\" \"*.{json,md}\"",
+    "prisma:generate": "npm --prefix apps/api run prisma:generate",
+    "prisma:validate": "npm --prefix apps/api run prisma:validate",
+    "prisma:migrate:dev": "npm --prefix apps/api run prisma:migrate:dev",
+    "prisma:migrate:status": "npm --prefix apps/api run prisma:migrate:status"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "typescript": "^5.8.3"
+  }
+}

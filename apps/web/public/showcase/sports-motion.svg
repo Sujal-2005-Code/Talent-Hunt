@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Dynamic emerald and cobalt track arcs representing sports and motion">
+  <rect width="800" height="600" fill="#064E3B" />
+  <path d="M-40 520 Q340 120 840 240" fill="none" stroke="#10B981" stroke-width="52" />
+  <path d="M-40 430 Q360 60 840 160" fill="none" stroke="#38BDF8" stroke-width="34" />
+  <path d="M-40 340 Q380 10 840 80" fill="none" stroke="#F59E0B" stroke-width="22" />
+  <circle cx="620" cy="410" r="95" fill="#F43F5E" />
+</svg>

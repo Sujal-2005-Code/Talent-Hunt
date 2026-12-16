@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" role="img" aria-label="Chromatic stage light composition representing dance and performance">
+  <rect width="800" height="1000" fill="#18181B" />
+  <circle cx="240" cy="340" r="240" fill="#E11D48" opacity="0.9" />
+  <circle cx="560" cy="420" r="220" fill="#F59E0B" opacity="0.85" />
+  <circle cx="400" cy="680" r="250" fill="#2563EB" opacity="0.85" />
+  <path d="M120 820 Q400 540 680 820" fill="none" stroke="#FDE68A" stroke-width="18" stroke-linecap="round" />
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-label="Natural colour calibration sample">
+  <rect width="200" height="600" x="0" y="0" fill="#E11D48" />
+  <rect width="200" height="600" x="200" y="0" fill="#D97706" />
+  <rect width="200" height="600" x="400" y="0" fill="#16A34A" />
+  <rect width="200" height="600" x="600" y="0" fill="#2563EB" />
+</svg>
