@@ -10,11 +10,14 @@ import { Navbar } from '@/components/layout/navbar';
 
 const ALLOWED_ROUTES = new Set([
   '/',
+  '/feed',
   '/#discover',
   '/#categories',
   '/#arena',
   '/#opportunities',
   '/design-system',
+  '/register',
+  '/login',
 ]);
 
 describe('Responsive Application Shell & Navigation', () => {

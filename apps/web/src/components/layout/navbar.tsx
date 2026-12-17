@@ -2,8 +2,11 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Menu } from 'lucide-react';
+import { LogOut, Menu } from 'lucide-react';
+import { useAuth } from '@/components/auth/auth-provider';
 import { PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from '@/components/layout/nav-items';
+import { filterAuthorizedNavigation, getUserRoles, hasPermission, hasRole } from '@/lib/rbac';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -17,6 +20,16 @@ import {
 
 export function Navbar() {
   const [drawerOpen, setDrawerOpen] = React.useState(false);
+  const { status, user, isLoggingOut, logout } = useAuth();
+  const visiblePrimaryNav = React.useMemo(
+    () => filterAuthorizedNavigation(PRIMARY_NAV_ITEMS, user),
+    [user],
+  );
+  const visibleSecondaryNav = React.useMemo(
+    () => filterAuthorizedNavigation(SECONDARY_NAV_ITEMS, user),
+    [user],
+  );
+  const userRoles = React.useMemo(() => getUserRoles(user), [user]);
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-border bg-background/95 backdrop-blur-sm">
@@ -37,7 +50,7 @@ export function Navbar() {
         </Link>
 
         <nav aria-label="Primary navigation" className="hidden items-center gap-6 md:flex">
-          {PRIMARY_NAV_ITEMS.map((item) => (
+          {visiblePrimaryNav.map((item) => (
             <Link
               key={item.href}
               href={item.href}
@@ -52,9 +65,55 @@ export function Navbar() {
           <Button variant="ghost" size="sm" asChild>
             <Link href="/design-system">Design System</Link>
           </Button>
-          <Button size="sm" asChild>
-            <Link href="/#discover">Explore Showcase</Link>
-          </Button>
+          {status === 'authenticated' && user ? (
+            <>
+              <Badge variant="outline">{user.fullName}</Badge>
+              {userRoles.length > 0 ? (
+                <Badge variant="secondary">{userRoles.join(' · ')}</Badge>
+              ) : null}
+              {hasPermission(user, 'content:engage') ? (
+                <Button variant="outline" size="sm" asChild>
+                  <Link href="/saved">Saved</Link>
+                </Button>
+              ) : null}
+              {user.onboardingComplete === false ? (
+                <Button variant="outline" size="sm" asChild>
+                  <Link href="/onboarding">Complete Setup</Link>
+                </Button>
+              ) : hasRole(user, 'TALENT') ? (
+                <>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href="/settings/profile">Profile Settings</Link>
+                  </Button>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href="/settings/portfolio">Portfolio</Link>
+                  </Button>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href="/settings/posts">Posts</Link>
+                  </Button>
+                </>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isLoggingOut}
+                onClick={() => void logout()}
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                {isLoggingOut ? 'Signing out...' : 'Sign Out'}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="outline" size="sm" asChild>
+                <Link href="/login">Sign In</Link>
+              </Button>
+              <Button size="sm" asChild>
+                <Link href="/register">Create Account</Link>
+              </Button>
+            </>
+          )}
         </div>
 
         <div className="flex items-center md:hidden">
@@ -70,7 +129,7 @@ export function Navbar() {
                 <DialogDescription>Discover. Showcase. Get Recognized.</DialogDescription>
               </DialogHeader>
               <nav aria-label="Mobile menu navigation" className="flex flex-col gap-1 pt-2">
-                {[...PRIMARY_NAV_ITEMS, ...SECONDARY_NAV_ITEMS].map((item) => (
+                {[...visiblePrimaryNav, ...visibleSecondaryNav].map((item) => (
                   <DialogClose key={item.href} asChild>
                     <Link
                       href={item.href}
@@ -81,12 +140,79 @@ export function Navbar() {
                   </DialogClose>
                 ))}
               </nav>
-              <div className="border-t border-border pt-4">
-                <DialogClose asChild>
-                  <Button className="w-full" asChild>
-                    <Link href="/#discover">Explore Showcase</Link>
-                  </Button>
-                </DialogClose>
+              <div className="space-y-2 border-t border-border pt-4">
+                {status === 'authenticated' && user ? (
+                  <>
+                    <div className="space-y-1 rounded-md border border-border bg-card px-3 py-2 text-sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-medium text-foreground">{user.fullName}</p>
+                        {userRoles.length > 0 ? (
+                          <Badge variant="secondary">{userRoles.join(' · ')}</Badge>
+                        ) : null}
+                      </div>
+                      <p className="th-caption">{user.email}</p>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {hasPermission(user, 'content:engage') ? (
+                        <DialogClose asChild>
+                          <Button variant="outline" className="w-full" asChild>
+                            <Link href="/saved">Saved</Link>
+                          </Button>
+                        </DialogClose>
+                      ) : null}
+                      {user.onboardingComplete === false ? (
+                        <DialogClose asChild>
+                          <Button className="w-full" asChild>
+                            <Link href="/onboarding">Complete Setup</Link>
+                          </Button>
+                        </DialogClose>
+                      ) : hasRole(user, 'TALENT') ? (
+                        <>
+                          <DialogClose asChild>
+                            <Button variant="outline" className="w-full" asChild>
+                              <Link href="/settings/profile">Profile Settings</Link>
+                            </Button>
+                          </DialogClose>
+                          <DialogClose asChild>
+                            <Button variant="outline" className="w-full" asChild>
+                              <Link href="/settings/portfolio">Portfolio</Link>
+                            </Button>
+                          </DialogClose>
+                          <DialogClose asChild>
+                            <Button variant="outline" className="w-full" asChild>
+                              <Link href="/settings/posts">Posts</Link>
+                            </Button>
+                          </DialogClose>
+                        </>
+                      ) : null}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-full"
+                      disabled={isLoggingOut}
+                      onClick={() => {
+                        setDrawerOpen(false);
+                        void logout();
+                      }}
+                    >
+                      {isLoggingOut ? 'Signing out...' : 'Sign Out'}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <DialogClose asChild>
+                      <Button className="w-full" asChild>
+                        <Link href="/register">Create Account</Link>
+                      </Button>
+                    </DialogClose>
+                    <DialogClose asChild>
+                      <Button variant="outline" className="w-full" asChild>
+                        <Link href="/login">Sign In</Link>
+                      </Button>
+                    </DialogClose>
+                  </>
+                )}
               </div>
             </DialogContent>
           </Dialog>

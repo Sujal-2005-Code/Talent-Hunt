@@ -16,3 +16,695 @@ model SystemMetadata {
 
   @@map("system_metadata")
 }
+
+enum UserRole {
+  TALENT
+  RECRUITER
+  JUDGE
+  MODERATOR
+  ADMIN
+  SUPER_ADMIN
+
+  @@map("user_role")
+}
+
+enum AccountStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+
+  @@map("account_status")
+}
+
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+
+  @@map("auth_token_type")
+}
+
+enum OrganizationType {
+  STUDIO_OR_AGENCY
+  BRAND_OR_COMPANY
+  EDUCATIONAL_INSTITUTION
+  EVENT_OR_COMPETITION_HOST
+  INDEPENDENT_RECRUITER
+  OTHER
+
+  @@map("organization_type")
+}
+
+enum ProfileVisibility {
+  PRIVATE
+  PUBLIC
+
+  @@map("profile_visibility")
+}
+
+enum OnboardingProgressState {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+
+  @@map("onboarding_progress_state")
+}
+
+enum TalentExperienceLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+  PROFESSIONAL
+
+  @@map("talent_experience_level")
+}
+
+enum MediaResourceType {
+  IMAGE
+  VIDEO
+
+  @@map("media_resource_type")
+}
+
+enum MediaCategory {
+  PROFILE_AVATAR
+  PROFILE_COVER
+  PORTFOLIO_PHOTO
+  PORTFOLIO_ARTWORK
+  PORTFOLIO_VIDEO
+  GENERAL_TALENT
+
+  @@map("media_category")
+}
+
+enum MediaProcessingStatus {
+  PENDING_UPLOAD
+  READY
+  FAILED
+  DELETED
+
+  @@map("media_processing_status")
+}
+
+enum AchievementType {
+  COMPETITION_WINNER
+  COMPETITION_PARTICIPATION
+  HACKATHON
+  CERTIFICATE
+  AWARD
+  ACADEMIC_ACHIEVEMENT
+  PROFESSIONAL_MILESTONE
+  OTHER_RECOGNITION
+
+  @@map("achievement_type")
+}
+
+enum AchievementVerificationStatus {
+  UNVERIFIED
+  PENDING_REVIEW
+  VERIFIED
+  REJECTED
+
+  @@map("achievement_verification_status")
+}
+
+enum AchievementVerificationAction {
+  SUBMITTED_FOR_REVIEW
+  MARKED_VERIFIED
+  MARKED_REJECTED
+  RESET_TO_UNVERIFIED
+
+  @@map("achievement_verification_action")
+}
+
+enum BadgeCategory {
+  PORTFOLIO
+  COMPETITION
+  VERIFICATION
+  SKILL_MASTERY
+  PARTICIPATION
+
+  @@map("badge_category")
+}
+
+enum BadgeStatus {
+  ACTIVE
+  REVOKED
+  ARCHIVED
+
+  @@map("badge_status")
+}
+
+model User {
+  id            String        @id @default(cuid())
+  fullName      String        @map("full_name") @db.VarChar(120)
+  email         String        @unique @db.VarChar(255)
+  passwordHash  String        @map("password_hash")
+  role          UserRole      @default(TALENT)
+  status          AccountStatus @default(PENDING_VERIFICATION)
+  emailVerified   Boolean       @default(false) @map("email_verified")
+  emailVerifiedAt DateTime?     @map("email_verified_at")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  sessions          Session[]
+  authTokens        AuthToken[]
+  userRoles         UserRoleAssignment[] @relation("UserRoleTarget")
+  assignedRolesByMe UserRoleAssignment[] @relation("UserRoleAssigner")
+  roleAuditTargets  RoleAuditLog[]       @relation("RoleAuditTarget")
+  roleAuditActors   RoleAuditLog[]       @relation("RoleAuditActor")
+  userProfile       UserProfile?
+  talentProfile     TalentProfile?
+  recruiterProfile  RecruiterProfile?
+  mediaAssets               MediaAsset[]
+  portfolioItems            PortfolioItem[]
+  achievements              Achievement[]                  @relation("UserAchievements")
+  reviewedAchievements      Achievement[]                  @relation("AchievementReviewer")
+  achievementVerifications  AchievementVerificationAudit[] @relation("AchievementAuditActor")
+  earnedBadges              UserBadge[]                    @relation("UserEarnedBadges")
+  awardedBadges             UserBadge[]                    @relation("BadgeAwarder")
+  posts                     Post[]                         @relation("UserPosts")
+  postLikes                 PostLike[]
+  postBookmarks             PostBookmark[]
+  comments                  PostComment[]                  @relation("UserComments")
+  moderatedComments         PostComment[]                  @relation("CommentModerator")
+  following                 Follow[]                       @relation("UserFollowing")
+  followers                 Follow[]                       @relation("UserFollowers")
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("users")
+}
+
+model Session {
+  id           String    @id @default(cuid())
+  userId       String    @map("user_id")
+  tokenHash    String    @unique @map("token_hash") @db.VarChar(64)
+  expiresAt    DateTime  @map("expires_at")
+  lastActiveAt DateTime  @default(now()) @map("last_active_at")
+  revokedAt    DateTime? @map("revoked_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+  @@map("sessions")
+}
+
+model AuthToken {
+  id        String        @id @default(cuid())
+  userId    String        @map("user_id")
+  type      AuthTokenType
+  tokenHash String        @unique @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime      @map("expires_at")
+  usedAt    DateTime?     @map("used_at")
+  revokedAt DateTime?     @map("revoked_at")
+  createdAt DateTime      @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([expiresAt])
+  @@index([createdAt])
+  @@map("auth_tokens")
+}
+
+model PendingRegistration {
+  id                    String   @id @default(cuid())
+  email                 String   @unique @db.VarChar(255)
+  fullName              String   @map("full_name") @db.VarChar(120)
+  passwordHash          String   @map("password_hash")
+  role                  UserRole @default(TALENT)
+  verificationTokenHash String   @unique @map("verification_token_hash") @db.VarChar(64)
+  expiresAt             DateTime @map("expires_at")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@index([expiresAt])
+  @@map("pending_registrations")
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  name        UserRole @unique
+  description String   @db.VarChar(255)
+  isSystem    Boolean  @default(true) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  rolePermissions RolePermission[]
+  userRoles       UserRoleAssignment[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  key         String   @unique @db.VarChar(120)
+  description String   @db.VarChar(255)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String   @id @default(cuid())
+  roleId       String   @map("role_id")
+  permissionId String   @map("permission_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([roleId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model UserRoleAssignment {
+  id               String   @id @default(cuid())
+  userId           String   @map("user_id")
+  roleId           String   @map("role_id")
+  assignedByUserId String?  @map("assigned_by_user_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  user       User  @relation("UserRoleTarget", fields: [userId], references: [id], onDelete: Cascade)
+  role       Role  @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  assignedBy User? @relation("UserRoleAssigner", fields: [assignedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, roleId])
+  @@index([userId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+model RoleAuditLog {
+  id           String   @id @default(cuid())
+  targetUserId String   @map("target_user_id")
+  actorUserId  String?  @map("actor_user_id")
+  action       String   @db.VarChar(24)
+  roleName     UserRole @map("role_name")
+  reason       String?  @db.VarChar(255)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  targetUser User  @relation("RoleAuditTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
+  actorUser  User? @relation("RoleAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([targetUserId, createdAt])
+  @@index([actorUserId])
+  @@map("role_audit_logs")
+}
+
+model TalentCategory {
+  id          String   @id @default(cuid())
+  slug        String   @unique @db.VarChar(64)
+  name        String   @db.VarChar(80)
+  description String?  @db.VarChar(255)
+  isActive    Boolean  @default(true) @map("is_active")
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  skills           Skill[]
+  primaryTalents   TalentProfile[]         @relation("PrimaryTalentCategory")
+  additionalLinked TalentProfileCategory[]
+  portfolioItems   PortfolioItem[]
+  posts            Post[]
+
+  @@index([isActive, sortOrder])
+  @@map("talent_categories")
+}
+
+model Skill {
+  id         String   @id @default(cuid())
+  slug       String   @unique @db.VarChar(64)
+  name       String   @db.VarChar(80)
+  categoryId String?  @map("category_id")
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  category      TalentCategory?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  talentProfiles TalentProfileSkill[]
+
+  @@index([categoryId, isActive])
+  @@map("skills")
+}
+
+model UserProfile {
+  id                String                  @id @default(cuid())
+  userId            String                  @unique @map("user_id")
+  displayName       String?                 @map("display_name") @db.VarChar(120)
+  username          String?                 @unique @db.VarChar(40)
+  avatarUrl         String?                 @map("avatar_url") @db.VarChar(500)
+  avatarAssetId     String?                 @map("avatar_asset_id")
+  coverUrl          String?                 @map("cover_url") @db.VarChar(500)
+  coverAssetId      String?                 @map("cover_asset_id")
+  bio               String?                 @db.VarChar(500)
+  country           String?                 @db.VarChar(80)
+  stateRegion       String?                 @map("state_region") @db.VarChar(80)
+  city              String?                 @db.VarChar(80)
+  websiteUrl        String?                 @map("website_url") @db.VarChar(300)
+  visibility        ProfileVisibility       @default(PRIVATE)
+  commonStatus      OnboardingProgressState @default(NOT_STARTED) @map("common_status")
+  commonCompletedAt DateTime?               @map("common_completed_at")
+  createdAt         DateTime                @default(now()) @map("created_at")
+  updatedAt         DateTime                @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([commonStatus])
+  @@index([visibility])
+  @@index([avatarAssetId])
+  @@index([coverAssetId])
+  @@map("user_profiles")
+}
+
+model TalentProfile {
+  id                String                  @id @default(cuid())
+  userId            String                  @unique @map("user_id")
+  primaryCategoryId String?                 @map("primary_category_id")
+  experienceLevel   TalentExperienceLevel?  @map("experience_level")
+  yearsExperience   Int?                    @map("years_experience")
+  introduction      String?                 @db.VarChar(1000)
+  showcaseInterests String[]                @default([]) @map("showcase_interests")
+  onboardingStatus  OnboardingProgressState @default(NOT_STARTED) @map("onboarding_status")
+  completedAt       DateTime?               @map("completed_at")
+  createdAt         DateTime                @default(now()) @map("created_at")
+  updatedAt         DateTime                @updatedAt @map("updated_at")
+
+  user                 User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  primaryCategory      TalentCategory?         @relation("PrimaryTalentCategory", fields: [primaryCategoryId], references: [id], onDelete: SetNull)
+  additionalCategories TalentProfileCategory[]
+  skills               TalentProfileSkill[]
+
+  @@index([primaryCategoryId])
+  @@index([onboardingStatus])
+  @@map("talent_profiles")
+}
+
+model TalentProfileCategory {
+  id              String   @id @default(cuid())
+  talentProfileId String   @map("talent_profile_id")
+  categoryId      String   @map("category_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  talentProfile TalentProfile  @relation(fields: [talentProfileId], references: [id], onDelete: Cascade)
+  category      TalentCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([talentProfileId, categoryId])
+  @@index([categoryId])
+  @@map("talent_profile_categories")
+}
+
+model TalentProfileSkill {
+  id              String   @id @default(cuid())
+  talentProfileId String   @map("talent_profile_id")
+  skillId         String   @map("skill_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  talentProfile TalentProfile @relation(fields: [talentProfileId], references: [id], onDelete: Cascade)
+  skill         Skill         @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([talentProfileId, skillId])
+  @@index([skillId])
+  @@map("talent_profile_skills")
+}
+
+model RecruiterProfile {
+  id                      String                  @id @default(cuid())
+  userId                  String                  @unique @map("user_id")
+  organizationName        String?                 @map("organization_name") @db.VarChar(120)
+  organizationType        OrganizationType?       @map("organization_type")
+  industry                String?                 @db.VarChar(100)
+  organizationWebsite     String?                 @map("organization_website") @db.VarChar(300)
+  recruitmentPurpose      String?                 @map("recruitment_purpose") @db.VarChar(500)
+  organizationDescription String?                 @map("organization_description") @db.VarChar(1000)
+  location                String?                 @db.VarChar(140)
+  onboardingStatus        OnboardingProgressState @default(NOT_STARTED) @map("onboarding_status")
+  completedAt             DateTime?               @map("completed_at")
+  createdAt               DateTime                @default(now()) @map("created_at")
+  updatedAt               DateTime                @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([onboardingStatus])
+  @@map("recruiter_profiles")
+}
+
+model MediaAsset {
+  id              String                @id @default(cuid())
+  ownerId         String                @map("owner_id")
+  resourceType    MediaResourceType     @map("resource_type")
+  category        MediaCategory
+  provider        String                @default("cloudinary") @db.VarChar(32)
+  providerAssetId String                @unique @map("provider_asset_id") @db.VarChar(255)
+  secureUrl       String?               @map("secure_url") @db.VarChar(500)
+  thumbnailUrl    String?               @map("thumbnail_url") @db.VarChar(500)
+  mimeType        String                @map("mime_type") @db.VarChar(64)
+  format          String?               @db.VarChar(16)
+  sizeBytes       Int                   @map("size_bytes")
+  width           Int?
+  height          Int?
+  durationSec     Float?                @map("duration_sec")
+  status          MediaProcessingStatus @default(PENDING_UPLOAD)
+  failureReason   String?               @map("failure_reason") @db.VarChar(255)
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @updatedAt @map("updated_at")
+  deletedAt       DateTime?             @map("deleted_at")
+
+  owner          User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  portfolioItems PortfolioItem[]
+  achievements   Achievement[]
+  postMedia      PostMedia[]
+
+  @@index([ownerId, status])
+  @@index([ownerId, category, createdAt])
+  @@map("media_assets")
+}
+
+model PortfolioItem {
+  id           String            @id @default(cuid())
+  userId       String            @map("user_id")
+  title        String            @db.VarChar(120)
+  description  String?           @db.VarChar(1000)
+  mediaAssetId String            @map("media_asset_id")
+  categoryId   String?           @map("category_id")
+  tags         String[]          @default([])
+  visibility   ProfileVisibility @default(PRIVATE)
+  sortOrder    Int               @default(0) @map("sort_order")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  mediaAsset MediaAsset      @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+  category   TalentCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@index([userId, sortOrder, createdAt])
+  @@index([userId, visibility, sortOrder])
+  @@index([mediaAssetId])
+  @@index([categoryId])
+  @@map("portfolio_items")
+}
+
+model Achievement {
+  id                      String                        @id @default(cuid())
+  userId                  String                        @map("user_id")
+  title                   String                        @db.VarChar(140)
+  description             String?                       @db.VarChar(1200)
+  achievementType         AchievementType               @map("achievement_type")
+  issuingOrganization     String                        @map("issuing_organization") @db.VarChar(140)
+  issueDate               DateTime                      @map("issue_date")
+  achievementUrl          String?                       @map("achievement_url") @db.VarChar(500)
+  supportingMediaAssetId  String?                       @map("supporting_media_asset_id")
+  visibility              ProfileVisibility             @default(PRIVATE)
+  verificationStatus      AchievementVerificationStatus @default(UNVERIFIED) @map("verification_status")
+  verificationSubmittedAt DateTime?                     @map("verification_submitted_at")
+  verifiedByUserId        String?                       @map("verified_by_user_id")
+  verifiedAt              DateTime?                     @map("verified_at")
+  rejectionReason         String?                       @map("rejection_reason") @db.VarChar(500)
+  createdAt               DateTime                      @default(now()) @map("created_at")
+  updatedAt               DateTime                      @updatedAt @map("updated_at")
+
+  user                 User                           @relation("UserAchievements", fields: [userId], references: [id], onDelete: Cascade)
+  verifiedByUser       User?                          @relation("AchievementReviewer", fields: [verifiedByUserId], references: [id], onDelete: SetNull)
+  supportingMediaAsset MediaAsset?                    @relation(fields: [supportingMediaAssetId], references: [id], onDelete: Restrict)
+  verificationAudits   AchievementVerificationAudit[]
+  userBadges           UserBadge[]
+
+  @@index([userId, visibility, createdAt])
+  @@index([userId, verificationStatus])
+  @@index([supportingMediaAssetId])
+  @@map("achievements")
+}
+
+model AchievementVerificationAudit {
+  id             String                        @id @default(cuid())
+  achievementId  String                        @map("achievement_id")
+  actorUserId    String?                       @map("actor_user_id")
+  action         AchievementVerificationAction
+  previousStatus AchievementVerificationStatus @map("previous_status")
+  newStatus      AchievementVerificationStatus @map("new_status")
+  notes          String?                       @db.VarChar(500)
+  createdAt      DateTime                      @default(now()) @map("created_at")
+
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+  actorUser   User?       @relation("AchievementAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([achievementId, createdAt])
+  @@map("achievement_verification_audits")
+}
+
+model Badge {
+  id              String        @id @default(cuid())
+  slug            String        @unique @db.VarChar(64)
+  name            String        @db.VarChar(100)
+  description     String        @db.VarChar(400)
+  iconKey         String        @map("icon_key") @db.VarChar(64)
+  imageUrl        String?       @map("image_url") @db.VarChar(500)
+  category        BadgeCategory
+  criteriaKey     String        @map("criteria_key") @db.VarChar(80)
+  criteriaSummary String        @map("criteria_summary") @db.VarChar(300)
+  allowMultiple   Boolean       @default(false) @map("allow_multiple")
+  isActive        Boolean       @default(true) @map("is_active")
+  sortOrder       Int           @default(0) @map("sort_order")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  awards UserBadge[]
+
+  @@index([isActive, sortOrder])
+  @@map("badges")
+}
+
+model UserBadge {
+  id                   String      @id @default(cuid())
+  userId               String      @map("user_id")
+  badgeId              String      @map("badge_id")
+  relatedAchievementId String?     @map("related_achievement_id")
+  awardedByUserId      String?     @map("awarded_by_user_id")
+  status               BadgeStatus @default(ACTIVE)
+  dedupKey             String      @default("SINGLETON") @map("dedup_key") @db.VarChar(128)
+  awardReason          String?     @map("award_reason") @db.VarChar(300)
+  awardedAt            DateTime    @default(now()) @map("awarded_at")
+  updatedAt            DateTime    @updatedAt @map("updated_at")
+
+  user               User         @relation("UserEarnedBadges", fields: [userId], references: [id], onDelete: Cascade)
+  badge              Badge        @relation(fields: [badgeId], references: [id], onDelete: Cascade)
+  relatedAchievement Achievement? @relation(fields: [relatedAchievementId], references: [id], onDelete: SetNull)
+  awardedByUser      User?        @relation("BadgeAwarder", fields: [awardedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, badgeId, dedupKey])
+  @@index([userId, status, awardedAt])
+  @@map("user_badges")
+}
+
+model Post {
+  id           String            @id @default(cuid())
+  authorId     String            @map("author_id")
+  caption      String            @db.VarChar(2000)
+  categoryId   String?           @map("category_id")
+  visibility   ProfileVisibility @default(PUBLIC)
+  likeCount    Int               @default(0) @map("like_count")
+  commentCount Int               @default(0) @map("comment_count")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+  deletedAt    DateTime?         @map("deleted_at")
+
+  author           User            @relation("UserPosts", fields: [authorId], references: [id], onDelete: Cascade)
+  category         TalentCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  mediaAttachments PostMedia[]
+  likes            PostLike[]
+  bookmarks        PostBookmark[]
+  comments         PostComment[]
+
+  @@index([createdAt, id])
+  @@index([categoryId, createdAt])
+  @@index([authorId, deletedAt, createdAt])
+  @@index([visibility, deletedAt, createdAt, id])
+  @@map("posts")
+}
+
+model PostMedia {
+  id           String   @id @default(cuid())
+  postId       String   @map("post_id")
+  mediaAssetId String   @map("media_asset_id")
+  sortOrder    Int      @default(0) @map("sort_order")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  post       Post       @relation(fields: [postId], references: [id], onDelete: Cascade)
+  mediaAsset MediaAsset @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@unique([postId, mediaAssetId])
+  @@index([postId, sortOrder])
+  @@index([mediaAssetId])
+  @@map("post_media")
+}
+
+model PostLike {
+  postId    String   @map("post_id")
+  userId    String   @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([postId, userId])
+  @@index([userId, createdAt])
+  @@index([postId, createdAt])
+  @@map("post_likes")
+}
+
+model PostBookmark {
+  userId    String   @map("user_id")
+  postId    String   @map("post_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId])
+  @@index([userId, createdAt, postId])
+  @@index([postId])
+  @@map("saved_posts")
+}
+
+model PostComment {
+  id                String    @id @default(cuid())
+  postId            String    @map("post_id")
+  authorId          String    @map("author_id")
+  content           String    @db.VarChar(1000)
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+  deletedAt         DateTime? @map("deleted_at")
+  moderatedByUserId String?   @map("moderated_by_user_id")
+  moderatedAt       DateTime? @map("moderated_at")
+  moderationReason  String?   @map("moderation_reason") @db.VarChar(300)
+
+  post            Post  @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author          User  @relation("UserComments", fields: [authorId], references: [id], onDelete: Cascade)
+  moderatedByUser User? @relation("CommentModerator", fields: [moderatedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([postId, deletedAt, createdAt, id])
+  @@index([authorId, deletedAt, createdAt])
+  @@map("comments")
+}
+
+model Follow {
+  followerId  String   @map("follower_id")
+  followingId String   @map("following_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  follower  User @relation("UserFollowing", fields: [followerId], references: [id], onDelete: Cascade)
+  following User @relation("UserFollowers", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followingId])
+  @@index([followerId, createdAt, followingId])
+  @@index([followingId, createdAt, followerId])
+  @@map("follows")
+}

@@ -51,6 +51,22 @@ export function Footer() {
                   Home
                 </Link>
               </li>
+              <li>
+                <Link
+                  href="/login"
+                  className="th-body-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Sign In
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/register"
+                  className="th-body-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Create Account
+                </Link>
+              </li>
               {SECONDARY_NAV_ITEMS.map((item) => (
                 <li key={item.href}>
                   <Link

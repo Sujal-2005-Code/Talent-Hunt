@@ -16,6 +16,21 @@
 - **Task 1.4 Core Monochrome UI Primitives & Natural-Colour `TalentMedia` Container (Completed 2026-12-16):** Built accessible monochrome UI primitive library (`apps/web/src/components/ui/*`) powered by `radix-ui`, implemented `TalentMedia` (`apps/web/src/components/media/talent-media.tsx`) with natural colour preservation + CLS prevention + loading/error states, added Vitest + React Testing Library (`7/7` passing tests), and expanded `/design-system` preview.
 - **Task 1.5 Responsive Application Shell, Navigation & Public Landing Page (Completed 2026-12-16):** Implemented `AppShell`, sticky desktop/mobile-drawer `Navbar`, fixed mobile bottom `MobileNav`, `Footer`, and public Talent Hunt landing page (`/`) featuring natural-colour `TalentMedia` showcase compositions, interactive category `Tabs`, Talent Arena pillars, and Opportunities Marketplace overview. Verified via Vitest (`11/11`), token tests (`3/3`), `typecheck`, `lint`, `format:check`, and `next build`.
 - **Task 1.6 Database Connection, ORM Setup & Health-Check Baseline (Completed 2026-12-16):** Connected local PostgreSQL 19.0 (`postgresql-x64-19`, `talent_hunt_dev`), added `SystemMetadata` foundation model, applied initial migration `20261216121837_init_foundation`, verified `PrismaService` connect/disconnect lifecycle, verified live `GET /api/health` (`200` connected / `503` simulated unavailable / `200` recovery), and passed `test:api` (`3/3`), `lint`, `typecheck`, and `build:api`.
+- **Task 2.1 User Registration & Secure Password Hashing (Completed 2026-12-16):** Added `User`, `UserRole`, and `AccountStatus` models (`20261216124325_add_users_registration`), `AuthModule` with `PasswordService` (`argon2` Argon2id) and `POST /api/auth/register` (`201` safe DTO, `409` duplicate + `P2002` protection), `/register` monochrome page, `apiFetch` validation-array fix, and automated API (`8/8`) + Web (`15/15` + `3/3`) tests.
+- **Task 2.2 Authentication Sessions & Secure HTTP-Only Cookies (Completed 2026-12-16):** Added `Session` (`sessions`) model (`20261216125317_add_auth_sessions`), `SessionService` (SHA-256 hashed 32-byte CSPRNG tokens), `cookie.utils.ts`, `OriginCsrfGuard`, `LoginDto`, `POST /api/auth/login` (`PENDING_VERIFICATION`/`SUSPENDED` rejection + generic `401` + HTTP-only `th_session` cookie), `GET /api/auth/me`, `POST /api/auth/logout`, `/login` monochrome page, `AuthProvider` (`useAuth`), `Navbar`/`Footer` auth actions, and live PostgreSQL HTTP session verification.
+- **Task 2.3 Email Verification & Password Reset (Completed 2026-12-16):** Added `AuthToken` (`auth_tokens`) & `AuthTokenType` (`20261216133834_add_auth_tokens`), `EmailModule` (`disabled`/`smtp`/`resend` + monochrome HTML/text `email.templates.ts`), `AuthTokenService` (atomic single-use SHA-256 tokens + session revocation on reset), `AuthRateLimitService`, verification & reset endpoints (`/api/auth/verify-email/*`, `/api/auth/password-reset/*`), `/verify-email`, `/forgot-password`, `/reset-password` UIs, registration resend + login links, backend (`11/11`) + frontend (`24/24` + `3/3`) tests, and live PostgreSQL HTTP verification.
+- **Task 2.4 Role-Based Access Control (RBAC) & Authorization Architecture (Completed 2026-12-16):** Extended `UserRole` (`SUPER_ADMIN`) & added `Role`, `Permission`, `RolePermission`, `UserRoleAssignment`, `RoleAuditLog` (`20261216135417_add_rbac_roles_and_permissions`), catalog seed (`apps/api/prisma/seed.cjs` / `npm run prisma:seed`), `RbacCoreModule`/`RbacModule`, `RbacService`, `RbacGuard`, `SessionAuthGuard`, `/api/rbac/*` endpoints, `apps/web/src/lib/rbac.ts`, `RoleGuard`, `AuthorizedOnly`, role-aware `Navbar`, backend (`14/14`) + frontend (`27/27` + `3/3`) tests, and live PostgreSQL RBAC verification.
+- **Task 2.5 Multi-Step User Onboarding & Profile Setup (Completed 2026-12-16 — Stage 2 Complete):** Added `UserProfile`, `TalentCategory`, `Skill`, `TalentProfile`, `TalentProfileCategory`, `TalentProfileSkill`, and `RecruiterProfile` (`20261216141038_add_onboarding_and_taxonomy`), seeded 12 categories + 26 starter skills, built `MediaModule` (`MediaStorageService` + magic-byte validation), implemented `/api/onboarding/*` endpoints & `onboardingComplete` session status, built adaptive monochrome `/onboarding` multi-step wizard, added `RoleGuard requireOnboarding`, and verified backend (`18/18`), frontend (`31/31` + `3/3`), and live PostgreSQL onboarding flows.
+- **Task 3.1 Public Creator Profiles & Shareable Profile Pages (Completed 2026-12-16):** Added `ProfileVisibility` (`PRIVATE` default, `PUBLIC`) to `UserProfile` (`20261216142653_add_profile_visibility`), implemented `ProfilesModule` (`GET /api/users/:username/public-profile` with `Cache-Control: no-store`, normalized/reserved username handling, strict eligibility rules restricting public pages to verified active completed `TALENT` profiles, and explicit public allowlist excluding emails/hashes/tokens/IDs), built `/u/[username]` dynamic route (`apps/web/src/app/u/[username]/page.tsx`, `not-found.tsx`, `PublicCreatorProfileView`, `buildPublicProfileMetadata` SEO/Open Graph) with restrained empty Portfolio/Achievements placeholders and natural-colour avatar rendering, and verified backend (`27/27`), frontend (`38/38` + `3/3`), and live PostgreSQL HTTP flows.
+- **Task 3.2 Profile Editing, Visibility Controls & Profile Management (Completed 2026-12-16):** Implemented `GET`/`PATCH /api/profiles/me` (`MyProfileController`/`MyProfileService`, `UpdateMyProfileDto`, shared `profile-mapper.utils.ts`) enforcing `TALENT` RBAC, CSRF/auth, mass-assignment rejection, partial saves, preserved `avatarUrl`, username uniqueness, and server-side public eligibility; built monochrome `/settings/profile` (`ProfileSettingsManager` + confirmation `Dialog` + live `PublicCreatorProfileView` preview) + `Navbar` link; verified via backend (`31/31`), frontend (`42/42` + `3/3`), and live PostgreSQL HTTP checks. (Avatar/cover & general media uploads remain scoped to `Task 3.3`.)
+- **Task 3.3 Media Upload, Storage & Processing Infrastructure (Completed 2026-12-16):** Added `MediaAsset`, `MediaResourceType`, `MediaCategory`, `MediaProcessingStatus`, and `UserProfile` cover/asset columns (`20261216151715_add_media_assets_and_profile_cover`); extended magic-byte, MIME, size, duration, and dimension validation (JPEG/PNG/WebP/MP4/WebM); built signed upload authz/completion/failure/multipart/list/delete endpoints (`/api/media/*`) with Cloudinary SHA-1 signature verification (`timingSafeEqual`), natural-colour delivery variants, and profile avatar/cover replacement & deletion cleanup; built `ProfileMediaUploader` (progress, cancel, retry, remove) on `/settings/profile` and cover rendering on `/u/[username]`; verified via backend (`36/36`), frontend (`46/46` + `3/3`), live PostgreSQL HTTP checks, and **Pre-Task 3.4** live external Cloudinary API integration tests.
+- **Task 3.4 Portfolio Gallery CRUD & Natural-Colour Showcase Grid (Completed 2026-12-16):** Added `PortfolioItem` (`portfolio_items`, migration `20261216155724_add_portfolio_items`), `PortfolioModule` (`/api/portfolio/me`, `/api/portfolio/me/:id`, `POST /api/portfolio`, `PATCH /api/portfolio/reorder`, `PATCH /api/portfolio/:id`, `DELETE /api/portfolio/:id`) enforcing `TALENT` + `portfolio:manage_self`, CSRF, owner-scoped `READY` media verification, non-whitelisted field rejection, and two-way media reference protection (`MediaService.deleteAsset` returns `409 Conflict` while referenced; `PortfolioService.deleteItem` cleans up unreferenced assets only); integrated `PUBLIC` portfolio items into `ProfilesModule` and `/u/[username]` (`PublicCreatorProfileView` gallery + natural-aspect modal); built monochrome `/settings/portfolio` (`PortfolioManager`) + `Navbar` & profile-settings navigation; verified via backend (`43/43`), frontend (`50/50` + `3/3`), and live PostgreSQL HTTP checks (Playwright E2E pending Stage 10).
+- **Task 3.5 Achievements, Recognition & Official Platform Badges (Completed 2026-12-16 — Stage 3 Complete):** Added `Achievement`, `AchievementVerificationAudit`, `Badge`, and `UserBadge` (`20261216162248_add_achievements_and_badges`), expanded `rbac.catalog.ts` (`achievement:manage_self`, `achievement:verify`, `badge:issue`) and seeded 6 official badge milestones (`seed.cjs`); built `RecognitionModule` (`/api/achievements/*`, `/api/badges/*`) enforcing `UNVERIFIED`/`PRIVATE` defaults, immutable verification audit logs, reviewer verification separation, anti-tamper reset on post-approval claim edits, self-award & duplicate-award prevention, and two-way achievement media reference protection; integrated `AchievementsManager` inside `/settings/profile` and distinct platform badges + verified/unverified achievements on `/u/[username]`; verified via backend (`48/48`), frontend (`53/53` + `3/3`), and live PostgreSQL HTTP checks (Admin verification UI console scheduled in Stage 8; Playwright E2E pending Stage 10).
+- **Task 4.1 Post Creation, Editing & Deletion (Completed 2026-12-17):** Added `Post` & `PostMedia` (`20261217050813_add_social_posts`), `PostsModule` (`POST /api/posts`, `GET /api/posts/me`, `GET /api/posts/:id`, `PATCH /api/posts/:id`, `DELETE /api/posts/:id`) enforcing `TALENT` + `content:publish_self`, CSRF, owner-scoped `READY` media verification, active category checks, `PUBLIC`/`PRIVATE` visibility (deferring `FOLLOWERS_ONLY` to `Task 4.5`), and soft deletion (`deletedAt`), extended `MediaService` two-way reference protection for active posts (`409` on direct delete; safe cleanup on post edit/delete), built monochrome `/settings/posts` (`PostComposerManager` with existing media picker, inline signed upload, attachment ordering, natural-colour `TalentMedia` previews, edit & delete confirmation) + `Navbar` link, and verified via backend (`53/53`), frontend (`55/55` + `3/3`), and live PostgreSQL HTTP checks (Playwright E2E pending Stage 10).
+- **Task 4.2 Public Discovery Feed (Completed 2026-12-17 — Following Feed Deferred to Task 4.5):** Added `FeedModule` (`GET /api/feed`, `GET /api/feed/categories` with `Cache-Control: no-store`, keyset cursor pagination, active category filtering, strict `PUBLIC`/non-deleted/verified-onboarded-`TALENT`/`READY`-media filtering, and `400` rejection for malformed cursors or `tab=following`), built monochrome `/feed` (`FeedView`, `FeedCard` with natural-colour `TalentMedia`, creator `/u/[username]` links, category pills, `Load More`, skeletons, empty/error states, and disabled Following tab), updated `Discover` nav link to `/feed`, and verified via backend (`56/56`), frontend (`57/57` + `3/3`), and live PostgreSQL HTTP checks (Playwright E2E pending Stage 10; `tab=following` pending Task 4.5).
+- **Task 4.3 Likes & Saved Posts (Bookmarks) (Completed 2026-12-17):** Added `PostLike` & `PostBookmark` (`20261217060750_add_post_likes_and_bookmarks` + `BEFORE DELETE ON users` like-count reconciliation trigger), seeded `content:engage` permission across all 6 roles, built `EngagementModule` (`POST`/`DELETE /api/posts/:id/like`, `POST`/`DELETE /api/posts/:id/bookmark`, `GET /api/saved`), added 2-query batched `viewerHasLiked` / `viewerHasBookmarked` to `FeedModule`, added optimistic Like/Bookmark + rollback & guest prompt to `FeedView`/`FeedCard`, built `/saved` (`SavedPostsView`) + `Navbar` link, and verified via backend (`59/59`), frontend (`61/61` + `3/3`), and live PostgreSQL HTTP + concurrent `Promise.all` checks (Playwright E2E pending Stage 10).
+- **Task 4.4 Comments System (Completed 2026-12-17):** Added `PostComment` (`20261217062941_add_post_comments` + combined `BEFORE DELETE ON users` like & comment reconciliation trigger), extended `AuthRateLimitService` (`enforceUserActionLimit`), built `CommentsModule` (`GET`/`POST /api/posts/:id/comments`, `PATCH`/`DELETE /api/posts/:id/comments/:commentId` with `1–1000` char validation, newest-first cursor pagination, author-only edit, comment-author/post-owner/moderator soft-delete + private moderation audit, and atomic `commentCount` updates), built monochrome `PostCommentsDialog` integrated into `FeedCard`, `FeedView`, and `SavedPostsView`, and verified via backend (`62/62`), frontend (`63/63` + `3/3`), and live PostgreSQL HTTP + concurrent `Promise.all` checks (Playwright E2E pending Stage 10).
+- **Task 4.5 Follow / Unfollow System & Follower Lists (Completed 2026-12-17 — Stage 4 Complete):** Added `Follow` (`20261217065144_add_follows` + DB `CHECK ("follower_id" <> "following_id")`), built `FollowsModule` (`POST`/`DELETE /api/users/:username/follow`, `GET /follow-status`, `GET /followers`, `GET /following` with consistent public-eligibility counts & lists and deterministic cursors), enabled `GET /api/feed?tab=following` (`401` for guests), built `FollowProfileSection` + Followers/Following dialogs on `/u/[username]`, enabled the `Following` tab on `/feed`, and verified via backend (`65/65`), frontend (`66/66` + `3/3`), and live PostgreSQL HTTP + concurrent `Promise.all` checks (Playwright E2E pending Stage 10).
 
 ---
 
@@ -198,151 +213,119 @@
 
 ## Stage 3: User Profiles and Portfolios
 
-### Task 3.1 — Talent Profile Schema, API & Public Profile View
+### Task 3.1 — Public Creator Profiles & Shareable Profile Pages _(Completed 2026-12-16)_
 
-- **Feature name:** User Profiles
-- **Objective:** Provide public and authenticated talent profile pages displaying bio, location, categories/skills, follower counts, and portfolio tabs.
+- **Feature name:** Public Creator Profiles
+- **Objective:** Provide public, shareable, SEO-friendly creator profile pages (`/u/[username]`) displaying identity, location, bio, categories, skills, introduction, external website, and future-ready empty Portfolio/Achievements sections while enforcing explicit `PRIVATE` default visibility and `TALENT`-only eligibility.
 - **Dependencies:** Task 2.5.
-- **Files or modules likely to be affected:** DB schema (`profiles`), `src/app/api/profiles/[username]/*`, `src/app/u/[username]/*` (or `/profile/[username]`).
-- **Backend requirements:** `GET /api/profiles/:username` returning public profile details, skills, stats (followers, following, posts, achievements), and viewer follow state.
-- **Frontend requirements:** Editorial B&W profile header (aligned with approved mockup aesthetic), tabular stats, skill tags, and mobile/desktop responsive layout.
-- **Database requirements:** `profiles` table (`user_id` PK/FK, `display_name`, `bio`, `location`, `avatar_url`, `cover_url`, `primary_category_id`, `website_url`, `social_links_json`, `is_public`).
-- **Acceptance criteria:**
-  - Public profiles load for Guests and authenticated users; unknown usernames return `404`.
-  - Private/suspended profiles respect visibility rules.
-- **Testing requirements:** API integration tests for profile retrieval (`200`, `404`) and UI render tests across mobile/desktop breakpoints.
+- **Files implemented:** `apps/api/prisma/schema.prisma` (`ProfileVisibility`), `apps/api/prisma/migrations/20261216142653_add_profile_visibility/*`, `apps/api/src/profiles/*`, `apps/api/src/app.module.ts`, `apps/api/test/public-profiles.test.mjs`, `apps/web/src/lib/public-profiles.ts`, `apps/web/src/components/profiles/public-creator-profile-view.tsx`, `apps/web/src/app/u/[username]/page.tsx`, `apps/web/src/app/u/[username]/not-found.tsx`, `apps/web/src/components/__tests__/public-profile.test.tsx`.
+- **Implemented behaviour:** `GET /api/users/:username/public-profile` returns allowlisted public fields (`200`, `Cache-Control: no-store`) only for `ACTIVE`, email-verified, `UserRole.TALENT` accounts with completed common + TALENT onboarding and `visibility === PUBLIC`, returning `404` otherwise. Profile visibility editing UI & portfolio CRUD remain scheduled in `Tasks 3.2–3.4`.
 
-### Task 3.2 — Profile Editing & Avatar/Cover Upload
+### Task 3.2 — Profile Editing, Visibility Controls & Profile Management _(Completed 2026-12-16)_
 
 - **Feature name:** Profile Management
-- **Objective:** Allow authenticated users to edit their profile bio, display name, skills, links, and natural-colour avatar/cover images.
-- **Dependencies:** Task 3.1, Task 3.3.
-- **Files or modules likely to be affected:** `src/app/settings/profile/*`, `src/app/api/profiles/me/*`.
-- **Backend requirements:** `PATCH /api/profiles/me` validating field lengths, URLs, and ownership; updating profile atomically.
-- **Frontend requirements:** Profile settings form with clean `#E5E5E5` inputs, live preview, and natural-colour avatar/cover previews.
-- **Database requirements:** Updates to `profiles` and `profile_skills`.
-- **Acceptance criteria:**
-  - Only the profile owner can update their profile.
-  - Invalid URLs or oversized bio inputs return clear `400` validation errors.
-- **Testing requirements:** Integration tests for owner update (`200`), unauthenticated rejection (`401`), and input validation errors.
+- **Objective:** Allow authenticated verified `TALENT` users to edit basic profile details, categories/skills/introduction, control explicit `PRIVATE`/`PUBLIC` visibility with confirmation, and preview their public `/u/[username]` page while keeping full avatar/cover and portfolio media upload pipelines in `Task 3.3`.
+- **Dependencies:** Task 3.1 (`Task 3.3` deferred for media/cover upload pipeline).
+- **Files implemented:** `apps/api/src/profiles/dto/update-my-profile.dto.ts`, `apps/api/src/profiles/profile-mapper.utils.ts`, `apps/api/src/profiles/my-profile.service.ts`, `apps/api/src/profiles/my-profile.controller.ts`, `apps/api/src/profiles/profiles.module.ts`, `apps/api/test/profile-management.test.mjs`, `apps/web/src/app/settings/profile/page.tsx`, `apps/web/src/components/profiles/profile-settings-manager.tsx`, `apps/web/src/components/profiles/public-creator-profile-view.tsx`, `apps/web/src/components/layout/navbar.tsx`, `apps/web/src/lib/my-profile.ts`, `apps/web/src/lib/validations/profile-settings.ts`, `apps/web/src/components/__tests__/profile-settings.test.tsx`.
+- **Implemented behaviour:** `GET /api/profiles/me` and `PATCH /api/profiles/me` enforce `SessionAuthGuard`, `RbacGuard` (`TALENT`), `OriginCsrfGuard`, non-whitelisted field rejection (`400`), username normalization/uniqueness (`409`), transactional partial updates preserving existing `avatarUrl`, and server-side public eligibility gating; `/settings/profile` provides Basic Info, Talent & Skills, Visibility (`PRIVATE`/`PUBLIC` + confirmation dialog), and live Public Profile Preview.
 
-### Task 3.3 — Media Upload Pipeline & Storage Service
+### Task 3.3 — Media Upload, Storage & Processing Infrastructure _(Completed 2026-12-16)_
 
 - **Feature name:** Natural-Colour Media Uploads
-- **Objective:** Implement secure photo and video upload handling (direct-to-object-storage presigned URLs or validated server upload) while preserving original natural colours.
-- **Dependencies:** Task 2.4.
-- **Files or modules likely to be affected:** DB schema (`media_assets`), `src/lib/storage/*`, `src/app/api/media/*`.
-- **Backend requirements:**
-  - Enforce allowlisted MIME types (JPEG, PNG, WebP, MP4, WebM), file size caps, and magic-byte/header validation.
-  - Generate storage keys scoped by user ID; do **not** apply any monochrome/desaturation image transforms.
-- **Frontend requirements:** Reusable uploader component with drag-and-drop, progress state, and natural-colour preview.
-- **Database requirements:** `media_assets` table (`id`, `owner_id`, `media_type`, `storage_key`, `public_url`, `mime_type`, `size_bytes`, `width`, `height`, `duration_sec`, `created_at`).
-- **Acceptance criteria:**
-  - Disallowed file types or oversized files are rejected with `400`/`413`.
-  - Uploaded images/videos render in full original colour.
-- **Testing requirements:** Unit/integration tests for MIME validation, size limits, ownership checks on media deletion, and upload flow.
+- **Objective:** Build a secure, reusable media upload, storage, and processing infrastructure supporting profile avatars, profile covers, talent photos, artwork, portfolio images, and short-form videos while preserving original natural colours.
+- **Dependencies:** Task 2.4, Task 3.2.
+- **Files implemented:** `apps/api/prisma/schema.prisma` (`MediaAsset`, `MediaResourceType`, `MediaCategory`, `MediaProcessingStatus`, `UserProfile` cover/asset columns), `apps/api/prisma/migrations/20261216151715_add_media_assets_and_profile_cover/*`, `apps/api/src/config/env.ts`, `apps/api/src/media/*`, `apps/api/src/onboarding/onboarding.service.ts`, `apps/api/src/profiles/*`, `apps/api/test/media-pipeline.test.mjs`, `apps/web/src/lib/media-upload.ts`, `apps/web/src/components/media/profile-media-uploader.tsx`, `apps/web/src/components/profiles/*`, `apps/web/src/components/__tests__/media-uploader.test.tsx`.
+- **Implemented behaviour:** `/api/media/*` (`capabilities`, `authorize`, `:id/complete`, `:id/fail`, `upload`, `my`, `:id`, `DELETE :id`) enforce `TALENT` RBAC, CSRF/auth, binary magic-byte + MIME + size/dimension/duration limits, Cloudinary SHA-1 signature validation (`timingSafeEqual`), natural-colour delivery variants, and atomic `UserProfile` avatar/cover replacement & deletion cleanup; live external Cloudinary calls remain unverified while `CLOUDINARY_*` credentials are unset.
 
-### Task 3.4 — Portfolio Gallery CRUD & Natural-Colour Showcase Grid
+### Task 3.4 — Portfolio Gallery CRUD & Natural-Colour Showcase Grid _(Completed 2026-12-16)_
 
 - **Feature name:** Talent Portfolios
-- **Objective:** Let creators curate structured portfolio items (title, category, description, photo/video/link) displayed in a gallery-grade grid.
+- **Objective:** Let verified `TALENT` creators curate ordered portfolio items (title, description, category, tags, owned `READY` image/video asset, and `PRIVATE`/`PUBLIC` visibility) managed via `/settings/portfolio` and rendered publicly on `/u/[username]`.
 - **Dependencies:** Task 3.1, Task 3.3.
-- **Files or modules likely to be affected:** DB schema (`portfolio_items`), `src/app/api/portfolio/*`, `src/components/portfolio/*`.
-- **Backend requirements:** CRUD endpoints (`GET`, `POST`, `PATCH`, `DELETE`) with strict creator ownership verification and ordering support.
-- **Frontend requirements:** Clean `#FAFAFA` / `#FFFFFF` portfolio grid with natural-colour thumbnails, lightbox/detail modal, and reorder/edit UI for the owner.
-- **Database requirements:** `portfolio_items` table (`id`, `user_id`, `title`, `description`, `category_id`, `media_asset_id`, `external_url`, `sort_order`, `created_at`).
-- **Acceptance criteria:**
-  - Portfolio items display original colours without grayscale filters.
-  - Non-owners cannot edit or delete another creator's portfolio items (`403`).
-- **Testing requirements:** API integration tests for full CRUD + ownership checks, and UI tests for empty state, grid display, and modal detail view.
+- **Files implemented:** `apps/api/prisma/schema.prisma` (`PortfolioItem`), `apps/api/prisma/migrations/20261216155724_add_portfolio_items/*`, `apps/api/src/portfolio/*`, `apps/api/src/media/media.service.ts`, `apps/api/src/profiles/*`, `apps/api/src/app.module.ts`, `apps/api/test/portfolio.test.mjs`, `apps/api/test/public-profiles.test.mjs`, `apps/web/src/app/settings/portfolio/page.tsx`, `apps/web/src/components/portfolio/portfolio-manager.tsx`, `apps/web/src/components/profiles/public-creator-profile-view.tsx`, `apps/web/src/components/profiles/profile-settings-manager.tsx`, `apps/web/src/components/layout/navbar.tsx`, `apps/web/src/lib/portfolio.ts`, `apps/web/src/lib/validations/portfolio.ts`, `apps/web/src/lib/public-profiles.ts`, `apps/web/src/components/__tests__/portfolio-manager.test.tsx`, `apps/web/src/components/__tests__/public-profile.test.tsx`.
+- **Implemented behaviour:** `/api/portfolio/*` endpoints enforce `SessionAuthGuard`, `RbacGuard` (`TALENT` + `portfolio:manage_self`), `OriginCsrfGuard`, strict `forbidNonWhitelisted` DTOs, owner-only `READY` `MediaAsset` attachment, full-set reorder validation (`PATCH /api/portfolio/reorder` before `:id`), and two-way media reference protection across avatar, cover, and other portfolio items; `/settings/portfolio` provides grid/list views, Add/Edit modal with existing-asset picker + inline Task 3.3 signed uploader, visibility toggle, reorder buttons, and delete confirmation; `/u/[username]` displays only `PUBLIC` + `READY` items in natural colours with a full-aspect inspection `Dialog`. Verified via API (`43/43`), Web (`50/50` + `3/3`), and live PostgreSQL HTTP tests; Playwright browser tests remain pending Stage 10.
 
-### Task 3.5 — Profile Achievements, Competition Badges & External Links
+### Task 3.5 — Achievements, Recognition & Official Platform Badges _(Completed 2026-12-16)_
 
-- **Feature name:** Recognition Display on Profiles
-- **Objective:** Display verified competition placements, certificates, and curated external links on creator profiles.
-- **Dependencies:** Task 3.1 (badge data populated dynamically once Stage 6 certificates exist).
-- **Files or modules likely to be affected:** `src/components/profile/AchievementsSection.*`, `src/app/api/profiles/[username]/achievements/*`.
-- **Backend requirements:** Read endpoint returning verified badges/certificates linked to the user (read-only; users cannot forge badges).
-- **Frontend requirements:** Monochromatic badge chips (`#F5F5F5` / `#111111` / `#E5E5E5`) and structured achievement list on profile pages.
-- **Database requirements:** Reads from `certificates` / `user_badges` (defined in Stage 6, gracefully empty before Stage 6).
-- **Acceptance criteria:**
-  - Profiles render achievements cleanly when present and omit/collapse gracefully when empty.
-  - No user-editable endpoint exists to self-grant verified competition badges.
-- **Testing requirements:** Unit/integration tests confirming verified achievements render accurately and empty states behave cleanly.
+- **Feature name:** Recognition, Verification & Platform Badges
+- **Objective:** Allow eligible `TALENT` creators to manage credentials and achievements (`UNVERIFIED` by default), submit claims for authorized reviewer verification with audit logs, and display verified vs. self-reported achievements distinctly alongside official platform-issued badges on `/u/[username]`.
+- **Dependencies:** Task 3.1, Task 3.3, Task 2.4.
+- **Files implemented:** `apps/api/prisma/schema.prisma` (`Achievement`, `AchievementVerificationAudit`, `Badge`, `UserBadge`), `apps/api/prisma/migrations/20261216162248_add_achievements_and_badges/*`, `apps/api/prisma/seed.cjs`, `apps/api/src/rbac/rbac.catalog.ts`, `apps/api/src/recognition/*`, `apps/api/src/media/media.service.ts`, `apps/api/src/profiles/*`, `apps/api/src/app.module.ts`, `apps/api/test/recognition.test.mjs`, `apps/api/test/public-profiles.test.mjs`, `apps/web/src/lib/recognition.ts`, `apps/web/src/lib/validations/recognition.ts`, `apps/web/src/lib/my-profile.ts`, `apps/web/src/lib/public-profiles.ts`, `apps/web/src/components/profiles/*`, `apps/web/src/components/__tests__/*`.
+- **Implemented behaviour:** `/api/achievements/*` (`me`, `me/:id`, `POST`, `PATCH :id`, `PATCH :id/visibility`, `DELETE :id`, `POST :id/submit-verification`, `POST :id/verify`) and `/api/badges/*` (`GET`, `GET me`, `POST award`, `PATCH awards/:awardId/revoke`) enforce ownership, RBAC (`achievement:manage_self`, `achievement:verify`, `badge:issue`), non-whitelisted DTO validation, two-way media reference protection, anti-tamper reset to `UNVERIFIED` on claim edits, self-verification/self-award rejection, duplicate award prevention, and strictly allowlisted `/u/[username]` serialization. Verified via API (`48/48`), Web (`53/53` + `3/3`), and live PostgreSQL HTTP tests; admin moderation UI console remains scheduled for Stage 8 and Playwright E2E for Stage 10.
 
 ---
 
 ## Stage 4: Social Networking
 
-### Task 4.1 — Post Creation, Editing & Deletion
+### Task 4.1 — Post Creation, Editing & Deletion _(Completed 2026-12-17)_
 
 - **Feature name:** Content Publishing
 - **Objective:** Allow authenticated creators to publish, edit, and delete talent posts containing captions, category tags, and natural-colour photos/videos.
 - **Dependencies:** Task 3.3.
-- **Files or modules likely to be affected:** DB schema (`posts`, `post_media`), `src/app/api/posts/*`, `src/components/feed/PostComposer.*`.
-- **Backend requirements:** `POST /api/posts`, `PATCH /api/posts/:id`, `DELETE /api/posts/:id` with validation, category linkage, and strict ownership enforcement.
-- **Frontend requirements:** Minimal B&W post composer modal/card with natural-colour media preview and `#000000` Publish button.
+- **Files or modules affected:** DB schema (`posts`, `post_media`, migration `20261217050813_add_social_posts`), `apps/api/src/posts/*`, `apps/api/src/media/media.service.ts`, `apps/web/src/components/posts/post-composer-manager.tsx`, `apps/web/src/app/settings/posts/page.tsx`, `apps/web/src/components/layout/navbar.tsx`.
+- **Backend requirements:** `POST /api/posts`, `GET /api/posts/me`, `GET /api/posts/:id`, `PATCH /api/posts/:id`, `DELETE /api/posts/:id` with strict DTO validation, active category linkage, owned `READY` media verification, two-way media reference protection, soft deletion, and strict ownership enforcement.
+- **Frontend requirements:** Minimal B&W `/settings/posts` composer & management view with natural-colour `TalentMedia` previews, attachment ordering, existing media picker + inline signed upload, `PUBLIC`/`PRIVATE` toggle, and `#000000` Publish button.
 - **Database requirements:** `posts` table (`id`, `author_id`, `caption`, `category_id`, `visibility`, `like_count`, `comment_count`, `created_at`, `updated_at`, `deleted_at`) and `post_media` join table.
 - **Acceptance criteria:**
   - Users can publish text+media posts and edit/delete only their own posts.
-  - Deleted posts no longer appear in feeds.
-- **Testing requirements:** Integration tests for post CRUD, media attachment, and `403` on non-owner edit/delete.
+  - Deleted posts (`deletedAt != null`) are excluded from retrieval and cannot be mutated.
+- **Testing requirements:** Integration tests for post CRUD, media attachment ordering, `403` on non-owner edit/delete, and two-way media reference protection (`apps/api/test/posts.test.mjs`, `apps/web/src/components/__tests__/post-composer-manager.test.tsx`, plus live PostgreSQL HTTP verification).
 
-### Task 4.2 — Home & Discovery Feed
+### Task 4.2 — Home & Discovery Feed _(Public Discovery Completed 2026-12-17; Following Feed Deferred to Task 4.5)_
 
 - **Feature name:** Social Feed
-- **Objective:** Render paginated home (following) and discovery (latest/featured) feeds with editorial cards and natural-colour media playback.
-- **Dependencies:** Task 4.1, Task 4.5.
-- **Files or modules likely to be affected:** `src/app/api/feed/*`, `src/app/feed/*`, `src/components/feed/FeedCard.*`.
-- **Backend requirements:** Cursor-paginated `GET /api/feed` supporting `tab=discover|following` and `category` filters without N+1 queries.
-- **Frontend requirements:** High-whitespace B&W feed cards (`#FAFAFA` / `#FFFFFF`, `#E5E5E5` border) with vibrant natural-colour photos/videos and infinite/load-more pagination.
-- **Database requirements:** Composite indexes on `posts(created_at, id)` and `posts(category_id, created_at)` for fast cursor pagination.
+- **Objective:** Render paginated home (following, Task 4.5) and discovery (latest/featured) feeds with editorial cards and natural-colour media playback.
+- **Dependencies:** Task 4.1, Task 4.5 (for `tab=following`).
+- **Files or modules affected:** `apps/api/src/feed/*`, `apps/api/src/app.module.ts`, `apps/api/test/feed.test.mjs`, `apps/web/src/lib/feed.ts`, `apps/web/src/app/feed/page.tsx`, `apps/web/src/components/feed/*`, `apps/web/src/components/layout/nav-items.ts`, `apps/web/src/components/__tests__/feed.test.tsx`.
+- **Backend requirements:** Cursor-paginated `GET /api/feed` (`discover` + `category` filter + strict public/privacy/media readiness filters + `Cache-Control: no-store`; `tab=following` deferred to Task 4.5) and `GET /api/feed/categories` without N+1 queries.
+- **Frontend requirements:** High-whitespace B&W `/feed` cards (`#FAFAFA` / `#FFFFFF`, `#E5E5E5` border) with vibrant natural-colour `TalentMedia` photos/videos, category pills, `Load More` cursor pagination, creator `/u/[username]` links, and disabled Following tab referring to Task 4.5.
+- **Database requirements:** Reused existing `Post` composite indexes `@@index([createdAt, id])`, `@@index([categoryId, createdAt])`, and `@@index([visibility, deletedAt, createdAt, id])` (no additional migration needed).
 - **Acceptance criteria:**
-  - Feed loads fast with cursor pagination (no duplicate items across pages).
-  - Guests can view the public discovery feed; `following` requires authentication.
-- **Testing requirements:** Integration tests for cursor pagination, `following` vs `discover` filtering, and UI feed card rendering.
+  - Public discovery feed loads with cursor pagination (no duplicate or skipped items across pages) for guests and authenticated users.
+  - Private/soft-deleted posts, ineligible creators, and unready media are excluded; `tab=following` remains cleanly disabled until Task 4.5.
+- **Testing requirements:** Backend (`apps/api/test/feed.test.mjs`), frontend (`apps/web/src/components/__tests__/feed.test.tsx`), and live PostgreSQL HTTP verification.
 
-### Task 4.3 — Likes & Saved Posts (Bookmarks)
+### Task 4.3 — Likes & Saved Posts (Bookmarks) _(Completed 2026-12-17)_
 
 - **Feature name:** Post Engagement & Bookmarks
 - **Objective:** Enable users to like/unlike posts and save/unsave posts to a private bookmarks view.
 - **Dependencies:** Task 4.1.
-- **Files or modules likely to be affected:** DB schema (`post_likes`, `saved_posts`), `src/app/api/posts/[id]/like/*`, `save/*`, `src/app/saved/*`.
-- **Backend requirements:** Idempotent toggle/POST+DELETE endpoints updating `like_count` transactionally; private `GET /api/saved` endpoint.
-- **Frontend requirements:** Monochrome heart/bookmark icon toggles with instant accessible state and dedicated Saved Posts page.
-- **Database requirements:** `post_likes(post_id, user_id, created_at)` PK `(post_id, user_id)` and `saved_posts(user_id, post_id, created_at)` PK `(user_id, post_id)`.
+- **Files or modules affected:** DB schema (`post_likes`, `saved_posts`, migration `20261217060750_add_post_likes_and_bookmarks` + `BEFORE DELETE ON users` trigger), `apps/api/src/rbac/rbac.catalog.ts`, `apps/api/src/engagement/*`, `apps/api/src/feed/*`, `apps/web/src/components/feed/*`, `apps/web/src/app/saved/page.tsx`, `apps/web/src/components/layout/navbar.tsx`.
+- **Backend requirements:** Idempotent `POST`/`DELETE /api/posts/:id/like` and `/bookmark` updating `like_count` transactionally with floor protection, private cursor-paginated `GET /api/saved`, `content:engage` RBAC across all 6 roles, and batched `viewerHasLiked`/`viewerHasBookmarked` on `GET /api/feed`.
+- **Frontend requirements:** Monochrome heart/bookmark icon toggles with optimistic updates, rollback, guest sign-in prompt, and dedicated `/saved` page.
+- **Database requirements:** `post_likes(post_id, user_id, created_at)` PK `(post_id, user_id)` and `saved_posts(user_id, post_id, created_at)` PK `(user_id, post_id)` plus `BEFORE DELETE ON users` trigger reconciling `like_count`.
 - **Acceptance criteria:**
-  - Repeated like requests never double-increment `like_count`.
-  - Saved posts list is strictly private to the authenticated user.
-- **Testing requirements:** Concurrency/idempotency integration tests for like/save toggles and privacy check on `/api/saved`.
+  - Repeated or concurrent like requests never double-increment `like_count` or go negative.
+  - Saved posts list is strictly private to the authenticated user and excludes private/deleted/ineligible posts.
+- **Testing requirements:** Concurrency/idempotency integration tests (`apps/api/test/engagement.test.mjs`), frontend optimistic/rollback tests (`feed.test.tsx`, `saved-posts.test.tsx`), and live PostgreSQL concurrent `Promise.all` HTTP checks.
 
-### Task 4.4 — Comments System
+### Task 4.4 — Comments System _(Completed 2026-12-17)_
 
 - **Feature name:** Post Comments
-- **Objective:** Support viewing, creating, and deleting comments on talent posts.
+- **Objective:** Support viewing, creating, editing, and soft-deleting flat comments on eligible public talent posts.
 - **Dependencies:** Task 4.1.
-- **Files or modules likely to be affected:** DB schema (`comments`), `src/app/api/posts/[id]/comments/*`, `src/components/feed/CommentsDrawer.*`.
-- **Backend requirements:** Paginated `GET`, `POST` (length-validated, rate-limited), and `DELETE` (allowed for comment author, post author, or Moderator/Admin) updating `comment_count` transactionally.
-- **Frontend requirements:** Clean monochrome comment thread and input bar inside post detail/drawer.
-- **Database requirements:** `comments` table (`id`, `post_id`, `author_id`, `parent_id` nullable, `body`, `created_at`, `deleted_at`) with index on `(post_id, created_at)`.
+- **Files or modules affected:** DB schema (`comments`, migration `20261217062941_add_post_comments` + combined `BEFORE DELETE ON users` trigger), `apps/api/src/comments/*`, `apps/api/src/auth/auth-rate-limit.service.ts`, `apps/web/src/lib/comments.ts`, `apps/web/src/components/feed/post-comments-dialog.tsx`, `apps/web/src/components/feed/feed-card.tsx`, `apps/web/src/components/feed/feed-view.tsx`, `apps/web/src/components/feed/saved-posts-view.tsx`.
+- **Backend requirements:** Cursor-paginated `GET /api/posts/:id/comments`, rate-limited `POST`, author-only `PATCH`, and authorized `DELETE` (comment author, post author, or `moderation:moderate_content` recording private moderation audit) updating `comment_count` transactionally.
+- **Frontend requirements:** Clean monochrome `PostCommentsDialog` modal with `1000`-char composer, edit/delete controls, optimistic create/delete + rollback, guest prompt, and live `commentCount` sync.
+- **Database requirements:** `comments` table (`id`, `post_id`, `author_id`, `content`, `created_at`, `updated_at`, `deleted_at`, private moderation audit columns) with indexes on `(post_id, deleted_at, created_at, id)` and `(author_id, deleted_at, created_at)`.
 - **Acceptance criteria:**
-  - Comment counts stay consistent on create and delete.
-  - Unauthorized users cannot delete others' comments.
-- **Testing requirements:** Integration tests for comment creation, pagination, and authorization rules on deletion.
+  - Comment counts stay consistent on create, concurrent delete, and physical user deletion.
+  - Unauthorized users cannot edit or delete others' comments.
+- **Testing requirements:** Integration tests (`apps/api/test/comments.test.mjs`, `apps/web/src/components/__tests__/comments.test.tsx`) and live PostgreSQL concurrent `Promise.all` HTTP checks.
 
-### Task 4.5 — Follow / Unfollow System & Follower Lists
+### Task 4.5 — Follow / Unfollow System & Follower Lists _(Completed 2026-12-17 — Stage 4 Complete)_
 
 - **Feature name:** Creator Network Graph
-- **Objective:** Allow users to follow and unfollow creators and view follower/following lists on profiles.
+- **Objective:** Allow users to follow and unfollow creators, view follower/following lists on profiles, and browse the authenticated Following feed.
 - **Dependencies:** Task 3.1.
-- **Files or modules likely to be affected:** DB schema (`follows`), `src/app/api/users/[id]/follow/*`, `followers/*`, `following/*`.
-- **Backend requirements:** Prevent self-following; enforce idempotent follow/unfollow and accurate follower/following counts.
-- **Frontend requirements:** `#000000` Follow / `#F5F5F5` Following button states and clean modal/page lists.
-- **Database requirements:** `follows(follower_id, following_id, created_at)` PK `(follower_id, following_id)`, check constraint `follower_id <> following_id`.
+- **Files or modules affected:** DB schema (`follows`, migration `20261217065144_add_follows` + DB `CHECK ("follower_id" <> "following_id")`), `apps/api/src/follows/*`, `apps/api/src/feed/*`, `apps/web/src/lib/follows.ts`, `apps/web/src/components/profiles/follow-profile-section.tsx`, `apps/web/src/components/profiles/public-creator-profile-view.tsx`, `apps/web/src/components/feed/feed-view.tsx`.
+- **Backend requirements:** Prevent self-following (`400` + DB `CHECK`), enforce idempotent `:username`-scoped follow/unfollow, calculated consistent public-eligibility counts/lists with deterministic cursors, and `GET /api/feed?tab=following` (`401` for guests).
+- **Frontend requirements:** `#000000` Follow / `#F5F5F5` Following button states on `/u/[username]`, monochrome Followers/Following dialogs with `Load More`, guest sign-in prompts, and enabled `Following` tab on `/feed`.
+- **Database requirements:** `follows(follower_id, following_id, created_at)` PK `(follower_id, following_id)`, check constraint `follower_id <> following_id`, and indexes `(follower_id, created_at, following_id)` & `(following_id, created_at, follower_id)`.
 - **Acceptance criteria:**
-  - Users cannot follow themselves (`400`).
-  - Following feed immediately reflects newly followed creators' posts.
-- **Testing requirements:** Integration tests for follow/unfollow idempotency, self-follow rejection, and follower list pagination.
+  - Users cannot follow themselves (`400` + DB constraint).
+  - Following feed immediately reflects newly followed/unfollowed creators' posts and hides creators switched to `PRIVATE` while preserving follow rows.
+- **Testing requirements:** Integration tests (`apps/api/test/follows.test.mjs`, `feed.test.mjs`, `apps/web/src/components/__tests__/follows.test.tsx`, `feed.test.tsx`) and live PostgreSQL concurrent `Promise.all` HTTP checks.
 
 ---
 

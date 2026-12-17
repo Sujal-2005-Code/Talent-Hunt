@@ -19,7 +19,8 @@
     "prisma:generate": "npm --prefix apps/api run prisma:generate",
     "prisma:validate": "npm --prefix apps/api run prisma:validate",
     "prisma:migrate:dev": "npm --prefix apps/api run prisma:migrate:dev",
-    "prisma:migrate:status": "npm --prefix apps/api run prisma:migrate:status"
+    "prisma:migrate:status": "npm --prefix apps/api run prisma:migrate:status",
+    "prisma:seed": "npm --prefix apps/api run prisma:seed"
   },
   "devDependencies": {
     "prettier": "^3.10.3",

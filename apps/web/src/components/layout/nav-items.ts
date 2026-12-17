@@ -1,15 +1,19 @@
+import type { PermissionKey, PlatformRole } from '@/lib/rbac';
+
 export interface NavItem {
   label: string;
   shortLabel: string;
   href: string;
   icon: 'compass' | 'grid' | 'trophy' | 'briefcase' | 'layers';
+  requiredRoles?: readonly PlatformRole[];
+  requiredPermissions?: readonly PermissionKey[];
 }
 
 export const PRIMARY_NAV_ITEMS: readonly NavItem[] = [
   {
     label: 'Discover',
     shortLabel: 'Discover',
-    href: '/#discover',
+    href: '/feed',
     icon: 'compass',
   },
   {

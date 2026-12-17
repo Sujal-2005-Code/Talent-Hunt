@@ -70,4 +70,29 @@ test('validateEnv enforces DATABASE_URL without leaking secrets', () => {
     DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/talent_hunt_dev?schema=public',
   });
   assert.equal(valid.PORT, 4000);
+  assert.equal(valid.EMAIL_PROVIDER, 'disabled');
+
+  assert.throws(
+    () =>
+      validateEnv({
+        NODE_ENV: 'production',
+        PORT: '4000',
+        FRONTEND_ORIGIN: 'https://talenthunt.example',
+        DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/talent_hunt_prod',
+        EMAIL_PROVIDER: 'brevo_smtp',
+      }),
+    /SMTP_HOST/,
+  );
+
+  assert.throws(
+    () =>
+      validateEnv({
+        NODE_ENV: 'production',
+        PORT: '4000',
+        FRONTEND_ORIGIN: 'https://talenthunt.example',
+        DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/talent_hunt_prod',
+        EMAIL_PROVIDER: 'smtp',
+      }),
+    /SMTP_HOST/,
+  );
 });
