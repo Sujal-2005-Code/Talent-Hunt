@@ -5,6 +5,7 @@ import {
   ConflictException,
   ForbiddenException,
   HttpException,
+  HttpStatus,
   InternalServerErrorException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -1306,4 +1307,170 @@ test('PendingRegistration concurrent register/resend with SMTP failure preserves
   await resendService.confirmEmailVerification(winningResendToken);
   assert.equal(resendPrisma.usersByEmail.size, 1);
   assert.equal(resendPrisma.pendingRegistrations.size, 0);
+});
+
+test('Registration rate limiting enforces normalized email and IP limits (429) before password hashing or DB writes', async () => {
+  const mockPrisma = createInMemoryStorePrisma();
+  const { controller, passwordService } = createAuthStack(mockPrisma, {
+    AUTH_RATE_LIMIT_MAX_REQUESTS: 2,
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: 900,
+  });
+
+  let hashCalls = 0;
+  const origHash = passwordService.hashPassword.bind(passwordService);
+  passwordService.hashPassword = async (pw) => {
+    hashCalls += 1;
+    return origHash(pw);
+  };
+
+  let dbReadCalls = 0;
+  const origUserFind = mockPrisma.user.findUnique;
+  mockPrisma.user.findUnique = async (args) => {
+    dbReadCalls += 1;
+    return origUserFind(args);
+  };
+
+  let dbWriteCalls = 0;
+  const origPendingUpsert = mockPrisma.pendingRegistration.upsert;
+  mockPrisma.pendingRegistration.upsert = async (args) => {
+    dbWriteCalls += 1;
+    return origPendingUpsert(args);
+  };
+
+  // 1. Email-based limit (max=2 across distinct IPs & case/whitespace variants)
+  await controller.register(
+    { fullName: 'Aria One', email: 'RateUser@Example.com', password: 'TalentPass!2026' },
+    { ip: '10.0.0.1' },
+  );
+  await controller.register(
+    { fullName: 'Aria Two', email: '  rateuser@example.com ', password: 'TalentPass!2026' },
+    { ip: '10.0.0.2' },
+  );
+
+  const hashBeforeBlocked = hashCalls;
+  const readsBeforeBlocked = dbReadCalls;
+  const writesBeforeBlocked = dbWriteCalls;
+
+  await assert.rejects(
+    () =>
+      controller.register(
+        { fullName: 'Aria Three', email: 'rateuser@example.com', password: 'TalentPass!2026' },
+        { ip: '10.0.0.3' },
+      ),
+    (err) => err instanceof HttpException && err.getStatus() === HttpStatus.TOO_MANY_REQUESTS,
+  );
+  // Blocked 429 must not hash passwords or touch the database
+  assert.equal(hashCalls, hashBeforeBlocked);
+  assert.equal(dbReadCalls, readsBeforeBlocked);
+  assert.equal(dbWriteCalls, writesBeforeBlocked);
+
+  // 2. IP-based limit (maxRequests * 3 = 6 across distinct emails on same IP)
+  for (let i = 1; i <= 6; i++) {
+    await controller.register(
+      { fullName: `Ip User ${i}`, email: `ipuser${i}@example.com`, password: 'TalentPass!2026' },
+      { ip: '192.168.1.50' },
+    );
+  }
+
+  const hashBeforeIpBlock = hashCalls;
+  const writesBeforeIpBlock = dbWriteCalls;
+  await assert.rejects(
+    () =>
+      controller.register(
+        { fullName: 'Ip Blocked', email: 'ipuser7@example.com', password: 'TalentPass!2026' },
+        { ip: '192.168.1.50' },
+      ),
+    (err) => err instanceof HttpException && err.getStatus() === HttpStatus.TOO_MANY_REQUESTS,
+  );
+  assert.equal(hashCalls, hashBeforeIpBlock);
+  assert.equal(dbWriteCalls, writesBeforeIpBlock);
+});
+
+test('Simultaneous confirmEmailVerification and requestEmailVerification completes cleanly without P2025 or duplicate Users', async () => {
+  const mockPrisma = createInMemoryStorePrisma();
+  const { controller, sentEmails } = createAuthStack(mockPrisma, {
+    AUTH_RATE_LIMIT_MAX_REQUESTS: 10,
+  });
+
+  await controller.register(
+    { fullName: 'Sim User', email: 'sim@example.com', password: 'TalentPass!2026' },
+    { ip: '127.0.0.1' },
+  );
+  const initialToken = extractQueryTokenFromText(sentEmails[0].text);
+
+  // Simulate verify deleting the PendingRegistration between resend's findUnique and updateMany
+  const origFindUnique = mockPrisma.pendingRegistration.findUnique;
+  let yielded = false;
+  mockPrisma.pendingRegistration.findUnique = async (args) => {
+    const res = await origFindUnique(args);
+    if (!yielded && args?.where?.email === 'sim@example.com') {
+      yielded = true;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    return res;
+  };
+
+  const [resendRes, verifyRes] = await Promise.allSettled([
+    controller.requestEmailVerification({ email: 'sim@example.com' }, { ip: '127.0.0.1' }),
+    controller.confirmEmailVerification({ token: initialToken }),
+  ]);
+
+  assert.equal(resendRes.status, 'fulfilled');
+  assert.equal(resendRes.value.data.sent, true);
+  assert.equal(verifyRes.status, 'fulfilled');
+  assert.equal(verifyRes.value.data.verified, true);
+  assert.equal(mockPrisma.usersByEmail.size, 1);
+  assert.equal(mockPrisma.pendingRegistrations.size, 0);
+  // Resend did not dispatch a stale email after verification deleted the row
+  assert.equal(sentEmails.length, 1);
+});
+
+test('Overlapping concurrent resends where one SMTP operation fails preserves the newer valid token', async () => {
+  const mockPrisma = createInMemoryStorePrisma();
+  const { controller, emailService, sentEmails } = createAuthStack(mockPrisma, {
+    AUTH_RATE_LIMIT_MAX_REQUESTS: 10,
+  });
+
+  await controller.register(
+    { fullName: 'Overlap Resend', email: 'overlap@example.com', password: 'TalentPass!2026' },
+    { ip: '127.0.0.1' },
+  );
+
+  // First resend updates token and yields during SMTP send, then fails; second resend updates token and succeeds
+  let resendSendAttempt = 0;
+  emailService.setTransportForTesting({
+    async send(message) {
+      resendSendAttempt += 1;
+      if (resendSendAttempt === 1) {
+        await new Promise((r) => setTimeout(r, 30));
+        throw new ServiceUnavailableException('Simulated SMTP outage on first overlapping resend');
+      }
+      sentEmails.push(message);
+      return { delivered: true, provider: 'brevo_smtp', messageId: `ok_${sentEmails.length}` };
+    },
+  });
+
+  const [rs1, rs2] = await Promise.allSettled([
+    controller.requestEmailVerification({ email: 'overlap@example.com' }, { ip: '127.0.0.1' }),
+    new Promise((resolve) =>
+      setTimeout(
+        () =>
+          resolve(
+            controller.requestEmailVerification(
+              { email: 'overlap@example.com' },
+              { ip: '127.0.0.1' },
+            ),
+          ),
+        5,
+      ),
+    ),
+  ]);
+
+  assert.deepEqual([rs1.status, rs2.status].sort(), ['fulfilled', 'rejected']);
+  const latestToken = extractQueryTokenFromText(sentEmails[sentEmails.length - 1].text);
+
+  const confirmRes = await controller.confirmEmailVerification({ token: latestToken });
+  assert.equal(confirmRes.data.verified, true);
+  assert.equal(mockPrisma.usersByEmail.size, 1);
+  assert.equal(mockPrisma.pendingRegistrations.size, 0);
 });

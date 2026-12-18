@@ -42,8 +42,9 @@ export class AuthController {
   @HttpCode(HttpStatus.CREATED)
   async register(
     @Body() dto: RegisterDto,
+    @Req() request?: Request,
   ): Promise<ApiSuccessResponse<PendingRegistrationResponse>> {
-    const registration = await this.authService.register(dto);
+    const registration = await this.authService.register(dto, request?.ip);
     return createSuccessResponse(registration);
   }
 

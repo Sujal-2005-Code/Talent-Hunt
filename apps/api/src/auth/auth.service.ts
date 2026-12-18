@@ -48,9 +48,11 @@ export class AuthService {
     private readonly rbacService: RbacService,
   ) {}
 
-  async register(dto: RegisterDto): Promise<PendingRegistrationResponse> {
+  async register(dto: RegisterDto, clientIp?: string): Promise<PendingRegistrationResponse> {
     const normalizedEmail = dto.email.trim().toLowerCase();
     const normalizedFullName = dto.fullName.trim().replace(/\s+/g, ' ');
+
+    this.authRateLimitService.enforceEmailActionLimit('register', normalizedEmail, clientIp);
 
     const existing = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },

@@ -2,7 +2,7 @@ import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { EnvConfig } from '../config/env';
 
-type RateLimitAction = 'verify_email_request' | 'password_reset_request';
+type RateLimitAction = 'register' | 'verify_email_request' | 'password_reset_request';
 
 @Injectable()
 export class AuthRateLimitService {
