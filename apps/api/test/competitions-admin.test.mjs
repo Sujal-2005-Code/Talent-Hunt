@@ -5,22 +5,33 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  NotFoundException,
   UnauthorizedException,
   ValidationPipe,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
+  AccountStatus,
   CompetitionAuditAction,
   CompetitionParticipationMode,
+  CompetitionRegistrationStatus,
+  CompetitionRegistrationType,
   CompetitionStatus,
+  CompetitionTeamMemberRole,
+  CompetitionTeamMemberStatus,
+  CompetitionTeamStatus,
   MediaCategory,
   MediaProcessingStatus,
   MediaResourceType,
+  OnboardingProgressState,
   PrismaClient,
   UserRole,
 } from '@prisma/client';
+import { CompetitionEligibilityService } from '../dist/competitions/competition-eligibility.service.js';
 import { CompetitionsAdminController } from '../dist/competitions/competitions-admin.controller.js';
 import { CompetitionsAdminService } from '../dist/competitions/competitions-admin.service.js';
+import { CompetitionsRegistrationService } from '../dist/competitions/competitions-registration.service.js';
+import { CompetitionsTeamsService } from '../dist/competitions/competitions-teams.service.js';
 import { CancelCompetitionDto } from '../dist/competitions/dto/cancel-competition.dto.js';
 import { CreateCompetitionDto } from '../dist/competitions/dto/create-competition.dto.js';
 import { UpdateCompetitionDto } from '../dist/competitions/dto/update-competition.dto.js';
@@ -637,6 +648,518 @@ test('Live PostgreSQL Competition Administration lifecycle, ownership, validatio
     }
     await prisma.user.deleteMany({
       where: { id: { in: [admin1Id, admin2Id, superAdminId] } },
+    });
+    await prisma.$disconnect();
+  }
+});
+
+test('Live PostgreSQL Competition cancellation transitions REGISTERED participations, preserves history/team status, rolls back on audit failure, and serializes with concurrent registrations', async () => {
+  const prisma = new PrismaClient();
+  await prisma.$connect();
+
+  const adminService = new CompetitionsAdminService(prisma);
+  const eligibilityService = new CompetitionEligibilityService(prisma);
+  const regService = new CompetitionsRegistrationService(prisma, eligibilityService);
+  const teamsService = new CompetitionsTeamsService(prisma, eligibilityService);
+
+  const runId = crypto.randomBytes(4).toString('hex');
+  const adminId = `cc_admin_${runId}`;
+  const adminUser = makeAuthUser(adminId, [UserRole.ADMIN]);
+  const talentIds = Array.from({ length: 8 }, (_, i) => `cc_t${i}_${runId}`);
+  const [t0, t1, t2, t3, t4, t5, t6, t7] = talentIds;
+  const createdCompIds = [];
+
+  const regStart = new Date('2028-10-01T10:00:00.000Z');
+  const regEnd = new Date('2028-10-08T10:00:00.000Z');
+  const insideWindow = new Date(regStart.getTime() + 60_000);
+  const timeline = {
+    registrationStart: regStart.toISOString(),
+    registrationEnd: regEnd.toISOString(),
+    competitionStart: new Date('2028-10-02T10:00:00.000Z').toISOString(),
+    submissionEnd: new Date('2028-10-15T10:00:00.000Z').toISOString(),
+    judgingStart: new Date('2028-10-16T10:00:00.000Z').toISOString(),
+    judgingEnd: new Date('2028-10-20T10:00:00.000Z').toISOString(),
+    competitionEnd: new Date('2028-10-21T10:00:00.000Z').toISOString(),
+  };
+
+  try {
+    const talentRole = await prisma.role.upsert({
+      where: { name: UserRole.TALENT },
+      update: {},
+      create: { name: UserRole.TALENT, description: 'Talent role', isSystem: true },
+    });
+
+    await prisma.user.create({
+      data: {
+        id: adminId,
+        fullName: 'Cancel Admin',
+        email: `${adminId}@example.test`,
+        passwordHash: 'hash',
+        role: UserRole.ADMIN,
+        status: AccountStatus.ACTIVE,
+        emailVerified: true,
+      },
+    });
+
+    for (const tid of talentIds) {
+      await prisma.user.create({
+        data: {
+          id: tid,
+          fullName: `Talent ${tid}`,
+          email: `${tid}@example.test`,
+          passwordHash: 'hash',
+          role: UserRole.TALENT,
+          status: AccountStatus.ACTIVE,
+          emailVerified: true,
+          userRoles: { create: [{ roleId: talentRole.id }] },
+          userProfile: {
+            create: {
+              username: tid.slice(0, 30),
+              displayName: `Display ${tid}`,
+              commonStatus: OnboardingProgressState.COMPLETED,
+            },
+          },
+          talentProfile: {
+            create: { onboardingStatus: OnboardingProgressState.COMPLETED },
+          },
+        },
+      });
+    }
+
+    // A + B + C: Individual + Team REGISTERED, plus DISQUALIFIED, WITHDRAWN, and pre-CANCELLED
+    const compMainSlug = `cc-main-${runId}`;
+    const { competition: compMain } = await adminService.createCompetition(adminUser, {
+      title: `Cancel Main ${runId}`,
+      slug: compMainSlug,
+      description: 'Cancellation consistency test',
+      rules: 'Rules',
+      participationMode: CompetitionParticipationMode.BOTH,
+      minTeamSize: 2,
+      maxTeamSize: 4,
+      ...timeline,
+    });
+    createdCompIds.push(compMain.id);
+    await adminService.publishCompetition(adminUser, compMain.id);
+
+    const indivReg = await regService.registerIndividual(
+      makeAuthUser(t0, [UserRole.TALENT]),
+      compMainSlug,
+      insideWindow,
+    );
+
+    const { team: regTeam } = await teamsService.createTeam(
+      makeAuthUser(t1, [UserRole.TALENT]),
+      compMainSlug,
+      { name: `Cancel Team ${runId}` },
+      insideWindow,
+    );
+    await teamsService.inviteMember(
+      makeAuthUser(t1, [UserRole.TALENT]),
+      compMainSlug,
+      regTeam.id,
+      { username: t2.slice(0, 30) },
+      insideWindow,
+    );
+    await teamsService.acceptInvite(
+      makeAuthUser(t2, [UserRole.TALENT]),
+      compMainSlug,
+      regTeam.id,
+      insideWindow,
+    );
+    const teamRegResult = await teamsService.registerTeam(
+      makeAuthUser(t1, [UserRole.TALENT]),
+      compMainSlug,
+      regTeam.id,
+      insideWindow,
+    );
+
+    // Historical statuses to preserve
+    const disqReg = await prisma.competitionRegistration.create({
+      data: {
+        competitionId: compMain.id,
+        registrationType: CompetitionRegistrationType.INDIVIDUAL,
+        userId: t3,
+        status: CompetitionRegistrationStatus.DISQUALIFIED,
+      },
+    });
+    const withdrawnReg = await prisma.competitionRegistration.create({
+      data: {
+        competitionId: compMain.id,
+        registrationType: CompetitionRegistrationType.INDIVIDUAL,
+        userId: t4,
+        status: CompetitionRegistrationStatus.WITHDRAWN,
+        withdrawnAt: insideWindow,
+      },
+    });
+    const preCancelledReg = await prisma.competitionRegistration.create({
+      data: {
+        competitionId: compMain.id,
+        registrationType: CompetitionRegistrationType.INDIVIDUAL,
+        userId: t5,
+        status: CompetitionRegistrationStatus.CANCELLED,
+      },
+    });
+
+    // D: Audit failure rolls back both Competition and Registration updates
+    const brokenAuditPrisma = new Proxy(prisma, {
+      get(target, prop) {
+        if (prop === '$transaction') {
+          return async (cb) =>
+            target.$transaction(async (tx) => {
+              const wrappedTx = new Proxy(tx, {
+                get(txTarget, txProp) {
+                  if (txProp === 'competitionAuditLog') {
+                    return {
+                      create: async () => {
+                        throw new Error('Simulated cancel audit failure');
+                      },
+                    };
+                  }
+                  return txTarget[txProp];
+                },
+              });
+              return cb(wrappedTx);
+            });
+        }
+        return target[prop];
+      },
+    });
+    const rollbackAdminService = new CompetitionsAdminService(brokenAuditPrisma);
+    await assert.rejects(
+      () =>
+        rollbackAdminService.cancelCompetition(adminUser, compMain.id, {
+          reason: 'Rollback test reason',
+        }),
+      { message: 'Simulated cancel audit failure' },
+    );
+
+    const compAfterRollback = await prisma.competition.findUniqueOrThrow({
+      where: { id: compMain.id },
+      select: { status: true },
+    });
+    assert.equal(compAfterRollback.status, CompetitionStatus.PUBLISHED);
+    const indivAfterRollback = await prisma.competitionRegistration.findUniqueOrThrow({
+      where: { id: indivReg.registration.id },
+      select: { status: true },
+    });
+    assert.equal(indivAfterRollback.status, CompetitionRegistrationStatus.REGISTERED);
+
+    // Execute real cancellation
+    const { competition: cancelledMain } = await adminService.cancelCompetition(
+      adminUser,
+      compMain.id,
+      { reason: 'Event postponed indefinitely' },
+    );
+    assert.equal(cancelledMain.status, CompetitionStatus.CANCELLED);
+    assert.equal(cancelledMain.auditLogs?.[0].action, CompetitionAuditAction.CANCELLED);
+    assert.equal(cancelledMain.auditLogs?.[0].metadata?.cancelledRegistrationCount, 2);
+
+    const [indivAfter, teamRegAfter, teamAfter, disqAfter, withdrawnAfter, preCancelledAfter] =
+      await Promise.all([
+        prisma.competitionRegistration.findUniqueOrThrow({
+          where: { id: indivReg.registration.id },
+        }),
+        prisma.competitionRegistration.findUniqueOrThrow({
+          where: { id: teamRegResult.registration.id },
+        }),
+        prisma.competitionTeam.findUniqueOrThrow({ where: { id: regTeam.id } }),
+        prisma.competitionRegistration.findUniqueOrThrow({ where: { id: disqReg.id } }),
+        prisma.competitionRegistration.findUniqueOrThrow({ where: { id: withdrawnReg.id } }),
+        prisma.competitionRegistration.findUniqueOrThrow({ where: { id: preCancelledReg.id } }),
+      ]);
+
+    assert.equal(indivAfter.status, CompetitionRegistrationStatus.CANCELLED);
+    assert.equal(teamRegAfter.status, CompetitionRegistrationStatus.CANCELLED);
+    assert.equal(teamAfter.status, CompetitionTeamStatus.REGISTERED);
+    assert.equal(disqAfter.status, CompetitionRegistrationStatus.DISQUALIFIED);
+    assert.equal(withdrawnAfter.status, CompetitionRegistrationStatus.WITHDRAWN);
+    assert.equal(preCancelledAfter.status, CompetitionRegistrationStatus.CANCELLED);
+
+    // E: Individual registration racing with cancellation
+    const compRaceIndivSlug = `cc-race-ind-${runId}`;
+    const { competition: compRaceIndiv } = await adminService.createCompetition(adminUser, {
+      title: `Cancel Race Indiv ${runId}`,
+      slug: compRaceIndivSlug,
+      description: 'Race test individual',
+      rules: 'Rules',
+      participationMode: CompetitionParticipationMode.INDIVIDUAL,
+      ...timeline,
+    });
+    createdCompIds.push(compRaceIndiv.id);
+    await adminService.publishCompetition(adminUser, compRaceIndiv.id);
+
+    const indivRace = await Promise.allSettled([
+      regService.registerIndividual(
+        makeAuthUser(t6, [UserRole.TALENT]),
+        compRaceIndivSlug,
+        insideWindow,
+      ),
+      adminService.cancelCompetition(adminUser, compRaceIndiv.id, {
+        reason: 'Concurrent individual cancel race',
+      }),
+    ]);
+    assert.equal(indivRace[1].status, 'fulfilled');
+    const remainingActiveIndiv = await prisma.competitionRegistration.count({
+      where: {
+        competitionId: compRaceIndiv.id,
+        status: CompetitionRegistrationStatus.REGISTERED,
+      },
+    });
+    assert.equal(remainingActiveIndiv, 0);
+
+    // F: Team registration racing with cancellation
+    const compRaceTeamSlug = `cc-race-team-${runId}`;
+    const { competition: compRaceTeam } = await adminService.createCompetition(adminUser, {
+      title: `Cancel Race Team ${runId}`,
+      slug: compRaceTeamSlug,
+      description: 'Race test team',
+      rules: 'Rules',
+      participationMode: CompetitionParticipationMode.TEAM,
+      minTeamSize: 2,
+      maxTeamSize: 4,
+      ...timeline,
+    });
+    createdCompIds.push(compRaceTeam.id);
+    await adminService.publishCompetition(adminUser, compRaceTeam.id);
+
+    const { team: raceTeam } = await teamsService.createTeam(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compRaceTeamSlug,
+      { name: `Race Team ${runId}` },
+      insideWindow,
+    );
+    await teamsService.inviteMember(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compRaceTeamSlug,
+      raceTeam.id,
+      { username: t7.slice(0, 30) },
+      insideWindow,
+    );
+    await teamsService.acceptInvite(
+      makeAuthUser(t7, [UserRole.TALENT]),
+      compRaceTeamSlug,
+      raceTeam.id,
+      insideWindow,
+    );
+
+    const teamRace = await Promise.allSettled([
+      teamsService.registerTeam(
+        makeAuthUser(t6, [UserRole.TALENT]),
+        compRaceTeamSlug,
+        raceTeam.id,
+        insideWindow,
+      ),
+      adminService.cancelCompetition(adminUser, compRaceTeam.id, {
+        reason: 'Concurrent team cancel race',
+      }),
+    ]);
+    assert.equal(teamRace[1].status, 'fulfilled');
+    const remainingActiveTeam = await prisma.competitionRegistration.count({
+      where: {
+        competitionId: compRaceTeam.id,
+        status: CompetitionRegistrationStatus.REGISTERED,
+      },
+    });
+    assert.equal(remainingActiveTeam, 0);
+
+    // G: Deterministic Scenario A (Registration first) & Scenario B (Cancellation first)
+    // Scenario A1: Individual registration first -> cancellation -> CANCELLED in DB, 0 REGISTERED
+    const compDetIndASlug = `cc-det-ind-a-${runId}`;
+    const { competition: compDetIndA } = await adminService.createCompetition(adminUser, {
+      title: `Det Indiv A ${runId}`,
+      slug: compDetIndASlug,
+      description: 'Deterministic individual registration-first',
+      rules: 'Rules',
+      participationMode: CompetitionParticipationMode.INDIVIDUAL,
+      ...timeline,
+    });
+    createdCompIds.push(compDetIndA.id);
+    await adminService.publishCompetition(adminUser, compDetIndA.id);
+
+    const detIndReg = await regService.registerIndividual(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compDetIndASlug,
+      insideWindow,
+    );
+    await adminService.cancelCompetition(adminUser, compDetIndA.id, {
+      reason: 'Deterministic registration-first individual cancel',
+    });
+    const detIndRow = await prisma.competitionRegistration.findUniqueOrThrow({
+      where: { id: detIndReg.registration.id },
+      select: { status: true },
+    });
+    assert.equal(detIndRow.status, CompetitionRegistrationStatus.CANCELLED);
+    assert.equal(
+      await prisma.competitionRegistration.count({
+        where: { competitionId: compDetIndA.id, status: CompetitionRegistrationStatus.REGISTERED },
+      }),
+      0,
+    );
+
+    // Scenario A2: Team registration first -> cancellation -> CANCELLED registration, team status unchanged
+    const compDetTeamASlug = `cc-det-tm-a-${runId}`;
+    const { competition: compDetTeamA } = await adminService.createCompetition(adminUser, {
+      title: `Det Team A ${runId}`,
+      slug: compDetTeamASlug,
+      description: 'Deterministic team registration-first',
+      rules: 'Rules',
+      participationMode: CompetitionParticipationMode.TEAM,
+      minTeamSize: 2,
+      maxTeamSize: 4,
+      ...timeline,
+    });
+    createdCompIds.push(compDetTeamA.id);
+    await adminService.publishCompetition(adminUser, compDetTeamA.id);
+
+    const { team: detTeamA } = await teamsService.createTeam(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compDetTeamASlug,
+      { name: `Det Team A ${runId}` },
+      insideWindow,
+    );
+    await teamsService.inviteMember(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compDetTeamASlug,
+      detTeamA.id,
+      { username: t7.slice(0, 30) },
+      insideWindow,
+    );
+    await teamsService.acceptInvite(
+      makeAuthUser(t7, [UserRole.TALENT]),
+      compDetTeamASlug,
+      detTeamA.id,
+      insideWindow,
+    );
+    const detTeamReg = await teamsService.registerTeam(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compDetTeamASlug,
+      detTeamA.id,
+      insideWindow,
+    );
+    await adminService.cancelCompetition(adminUser, compDetTeamA.id, {
+      reason: 'Deterministic registration-first team cancel',
+    });
+
+    const [detTeamRegRow, detTeamRow] = await Promise.all([
+      prisma.competitionRegistration.findUniqueOrThrow({
+        where: { id: detTeamReg.registration.id },
+        select: { status: true },
+      }),
+      prisma.competitionTeam.findUniqueOrThrow({
+        where: { id: detTeamA.id },
+        select: { status: true },
+      }),
+    ]);
+    assert.equal(detTeamRegRow.status, CompetitionRegistrationStatus.CANCELLED);
+    assert.equal(detTeamRow.status, CompetitionTeamStatus.REGISTERED);
+    assert.equal(
+      await prisma.competitionRegistration.count({
+        where: { competitionId: compDetTeamA.id, status: CompetitionRegistrationStatus.REGISTERED },
+      }),
+      0,
+    );
+
+    // Scenario B1: Cancellation first -> individual registration rejected (NotFoundException / 404), 0 REGISTERED
+    const compDetIndBSlug = `cc-det-ind-b-${runId}`;
+    const { competition: compDetIndB } = await adminService.createCompetition(adminUser, {
+      title: `Det Indiv B ${runId}`,
+      slug: compDetIndBSlug,
+      description: 'Deterministic individual cancellation-first',
+      rules: 'Rules',
+      participationMode: CompetitionParticipationMode.INDIVIDUAL,
+      ...timeline,
+    });
+    createdCompIds.push(compDetIndB.id);
+    await adminService.publishCompetition(adminUser, compDetIndB.id);
+    await adminService.cancelCompetition(adminUser, compDetIndB.id, {
+      reason: 'Deterministic cancellation-first individual',
+    });
+    await assert.rejects(
+      () =>
+        regService.registerIndividual(
+          makeAuthUser(t6, [UserRole.TALENT]),
+          compDetIndBSlug,
+          insideWindow,
+        ),
+      NotFoundException,
+    );
+    assert.equal(
+      await prisma.competitionRegistration.count({
+        where: { competitionId: compDetIndB.id, status: CompetitionRegistrationStatus.REGISTERED },
+      }),
+      0,
+    );
+
+    // Scenario B2: Cancellation first -> team registration rejected (NotFoundException / 404), 0 REGISTERED
+    const compDetTeamBSlug = `cc-det-tm-b-${runId}`;
+    const { competition: compDetTeamB } = await adminService.createCompetition(adminUser, {
+      title: `Det Team B ${runId}`,
+      slug: compDetTeamBSlug,
+      description: 'Deterministic team cancellation-first',
+      rules: 'Rules',
+      participationMode: CompetitionParticipationMode.TEAM,
+      minTeamSize: 2,
+      maxTeamSize: 4,
+      ...timeline,
+    });
+    createdCompIds.push(compDetTeamB.id);
+    await adminService.publishCompetition(adminUser, compDetTeamB.id);
+
+    const { team: detTeamB } = await teamsService.createTeam(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compDetTeamBSlug,
+      { name: `Det Team B ${runId}` },
+      insideWindow,
+    );
+    await teamsService.inviteMember(
+      makeAuthUser(t6, [UserRole.TALENT]),
+      compDetTeamBSlug,
+      detTeamB.id,
+      { username: t7.slice(0, 30) },
+      insideWindow,
+    );
+    await teamsService.acceptInvite(
+      makeAuthUser(t7, [UserRole.TALENT]),
+      compDetTeamBSlug,
+      detTeamB.id,
+      insideWindow,
+    );
+
+    await adminService.cancelCompetition(adminUser, compDetTeamB.id, {
+      reason: 'Deterministic cancellation-first team',
+    });
+    await assert.rejects(
+      () =>
+        teamsService.registerTeam(
+          makeAuthUser(t6, [UserRole.TALENT]),
+          compDetTeamBSlug,
+          detTeamB.id,
+          insideWindow,
+        ),
+      NotFoundException,
+    );
+    const detTeamBRow = await prisma.competitionTeam.findUniqueOrThrow({
+      where: { id: detTeamB.id },
+      select: { status: true },
+    });
+    assert.equal(detTeamBRow.status, CompetitionTeamStatus.FORMING);
+    assert.equal(
+      await prisma.competitionRegistration.count({
+        where: { competitionId: compDetTeamB.id, status: CompetitionRegistrationStatus.REGISTERED },
+      }),
+      0,
+    );
+  } finally {
+    if (createdCompIds.length > 0) {
+      await prisma.competitionRegistration.deleteMany({
+        where: { competitionId: { in: createdCompIds } },
+      });
+      await prisma.competition.deleteMany({
+        where: { id: { in: createdCompIds } },
+      });
+    }
+    await prisma.user.deleteMany({
+      where: { id: { in: [adminId, ...talentIds] } },
     });
     await prisma.$disconnect();
   }

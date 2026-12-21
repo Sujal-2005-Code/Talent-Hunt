@@ -9,6 +9,7 @@ import {
 import {
   CompetitionAuditAction,
   CompetitionParticipationMode,
+  CompetitionRegistrationStatus,
   CompetitionStatus,
   MediaProcessingStatus,
   MediaResourceType,
@@ -621,14 +622,20 @@ export class CompetitionsAdminService {
     dto: CancelCompetitionDto,
   ): Promise<{ competition: AdminCompetitionResponse }> {
     const cancelled = await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.competition.findUnique({
-        where: { id: competitionId },
-        select: {
-          id: true,
-          status: true,
-          createdById: true,
-        },
-      });
+      const lockedRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: CompetitionStatus;
+          createdById: string;
+        }>
+      >`
+        SELECT id, status, created_by_id AS "createdById"
+        FROM competitions
+        WHERE id = ${competitionId}
+        FOR UPDATE
+      `;
+
+      const existing = lockedRows[0];
 
       if (!existing) {
         throw new NotFoundException('Competition not found.');
@@ -666,6 +673,16 @@ export class CompetitionsAdminService {
         );
       }
 
+      const cancelledRegistrations = await tx.competitionRegistration.updateMany({
+        where: {
+          competitionId,
+          status: CompetitionRegistrationStatus.REGISTERED,
+        },
+        data: {
+          status: CompetitionRegistrationStatus.CANCELLED,
+        },
+      });
+
       await tx.competitionAuditLog.create({
         data: {
           competitionId,
@@ -676,6 +693,7 @@ export class CompetitionsAdminService {
           reason: dto.reason,
           metadata: {
             cancelledAt: cancelledAt.toISOString(),
+            cancelledRegistrationCount: cancelledRegistrations.count,
           },
         },
       });
