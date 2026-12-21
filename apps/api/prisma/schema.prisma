@@ -181,6 +181,62 @@ enum CompetitionAuditAction {
   @@map("competition_audit_action")
 }
 
+enum CompetitionRegistrationType {
+  INDIVIDUAL
+  TEAM
+
+  @@map("competition_registration_type")
+}
+
+enum CompetitionRegistrationStatus {
+  REGISTERED
+  WITHDRAWN
+  DISQUALIFIED
+  CANCELLED
+
+  @@map("competition_registration_status")
+}
+
+enum CompetitionTeamStatus {
+  FORMING
+  REGISTERED
+  WITHDRAWN
+  DISBANDED
+
+  @@map("competition_team_status")
+}
+
+enum CompetitionTeamMemberRole {
+  LEADER
+  MEMBER
+
+  @@map("competition_team_member_role")
+}
+
+enum CompetitionTeamMemberStatus {
+  INVITED
+  ACCEPTED
+  DECLINED
+  LEFT
+  REMOVED
+
+  @@map("competition_team_member_status")
+}
+
+enum CompetitionTeamAuditAction {
+  TEAM_CREATED
+  MEMBER_INVITED
+  INVITE_ACCEPTED
+  INVITE_DECLINED
+  MEMBER_LEFT
+  MEMBER_REMOVED
+  LEADERSHIP_TRANSFERRED
+  TEAM_REGISTERED
+  TEAM_WITHDRAWN
+
+  @@map("competition_team_audit_action")
+}
+
 model User {
   id              String        @id @default(cuid())
   fullName        String        @map("full_name") @db.VarChar(120)
@@ -193,33 +249,39 @@ model User {
   createdAt       DateTime      @default(now()) @map("created_at")
   updatedAt       DateTime      @updatedAt @map("updated_at")
 
-  sessions                 Session[]
-  authTokens               AuthToken[]
-  userRoles                UserRoleAssignment[]           @relation("UserRoleTarget")
-  assignedRolesByMe        UserRoleAssignment[]           @relation("UserRoleAssigner")
-  roleAuditTargets         RoleAuditLog[]                 @relation("RoleAuditTarget")
-  roleAuditActors          RoleAuditLog[]                 @relation("RoleAuditActor")
-  userProfile              UserProfile?
-  talentProfile            TalentProfile?
-  recruiterProfile         RecruiterProfile?
-  mediaAssets              MediaAsset[]
-  portfolioItems           PortfolioItem[]
-  achievements             Achievement[]                  @relation("UserAchievements")
-  reviewedAchievements     Achievement[]                  @relation("AchievementReviewer")
-  achievementVerifications AchievementVerificationAudit[] @relation("AchievementAuditActor")
-  earnedBadges             UserBadge[]                    @relation("UserEarnedBadges")
-  awardedBadges            UserBadge[]                    @relation("BadgeAwarder")
-  posts                    Post[]                         @relation("UserPosts")
-  postLikes                PostLike[]
-  postBookmarks            PostBookmark[]
-  comments                 PostComment[]                  @relation("UserComments")
-  moderatedComments        PostComment[]                  @relation("CommentModerator")
-  following                Follow[]                       @relation("UserFollowing")
-  followers                Follow[]                       @relation("UserFollowers")
-  createdCompetitions      Competition[]                  @relation("CompetitionCreator")
-  publishedCompetitions    Competition[]                  @relation("CompetitionPublisher")
-  cancelledCompetitions    Competition[]                  @relation("CompetitionCanceller")
-  competitionAuditLogs     CompetitionAuditLog[]          @relation("CompetitionAuditActor")
+  sessions                    Session[]
+  authTokens                  AuthToken[]
+  userRoles                   UserRoleAssignment[]           @relation("UserRoleTarget")
+  assignedRolesByMe           UserRoleAssignment[]           @relation("UserRoleAssigner")
+  roleAuditTargets            RoleAuditLog[]                 @relation("RoleAuditTarget")
+  roleAuditActors             RoleAuditLog[]                 @relation("RoleAuditActor")
+  userProfile                 UserProfile?
+  talentProfile               TalentProfile?
+  recruiterProfile            RecruiterProfile?
+  mediaAssets                 MediaAsset[]
+  portfolioItems              PortfolioItem[]
+  achievements                Achievement[]                  @relation("UserAchievements")
+  reviewedAchievements        Achievement[]                  @relation("AchievementReviewer")
+  achievementVerifications    AchievementVerificationAudit[] @relation("AchievementAuditActor")
+  earnedBadges                UserBadge[]                    @relation("UserEarnedBadges")
+  awardedBadges               UserBadge[]                    @relation("BadgeAwarder")
+  posts                       Post[]                         @relation("UserPosts")
+  postLikes                   PostLike[]
+  postBookmarks               PostBookmark[]
+  comments                    PostComment[]                  @relation("UserComments")
+  moderatedComments           PostComment[]                  @relation("CommentModerator")
+  following                   Follow[]                       @relation("UserFollowing")
+  followers                   Follow[]                       @relation("UserFollowers")
+  createdCompetitions         Competition[]                  @relation("CompetitionCreator")
+  publishedCompetitions       Competition[]                  @relation("CompetitionPublisher")
+  cancelledCompetitions       Competition[]                  @relation("CompetitionCanceller")
+  competitionAuditLogs        CompetitionAuditLog[]          @relation("CompetitionAuditActor")
+  competitionRegistrations    CompetitionRegistration[]      @relation("UserCompetitionRegistrations")
+  ledCompetitionTeams         CompetitionTeam[]              @relation("CompetitionTeamLeader")
+  competitionTeamMemberships  CompetitionTeamMember[]        @relation("CompetitionTeamMembership")
+  sentCompetitionTeamInvites  CompetitionTeamMember[]        @relation("CompetitionTeamInviter")
+  competitionTeamAuditActors  CompetitionTeamAuditLog[]      @relation("CompetitionTeamAuditActor")
+  competitionTeamAuditTargets CompetitionTeamAuditLog[]      @relation("CompetitionTeamAuditTarget")
 
   @@index([status])
   @@index([createdAt])
@@ -780,6 +842,8 @@ model Competition {
   cancelledBy    User?                      @relation("CompetitionCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
   eligibleSkills CompetitionEligibleSkill[]
   auditLogs      CompetitionAuditLog[]
+  registrations  CompetitionRegistration[]
+  teams          CompetitionTeam[]
 
   @@index([status, registrationStart])
   @@index([categoryId, status])
@@ -818,4 +882,93 @@ model CompetitionAuditLog {
   @@index([competitionId, createdAt, id])
   @@index([actorUserId, createdAt])
   @@map("competition_audit_logs")
+}
+
+model CompetitionRegistration {
+  id               String                        @id @default(cuid())
+  competitionId    String                        @map("competition_id")
+  registrationType CompetitionRegistrationType   @map("registration_type")
+  userId           String?                       @map("user_id")
+  teamId           String?                       @map("team_id")
+  status           CompetitionRegistrationStatus @default(REGISTERED)
+  registeredAt     DateTime                      @default(now()) @map("registered_at")
+  withdrawnAt      DateTime?                     @map("withdrawn_at")
+  withdrawalReason String?                       @map("withdrawal_reason") @db.VarChar(300)
+  createdAt        DateTime                      @default(now()) @map("created_at")
+  updatedAt        DateTime                      @updatedAt @map("updated_at")
+
+  competition Competition      @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  user        User?            @relation("UserCompetitionRegistrations", fields: [userId], references: [id], onDelete: Restrict)
+  team        CompetitionTeam? @relation(fields: [teamId, competitionId], references: [id, competitionId], onDelete: Restrict)
+
+  @@index([competitionId, status, registeredAt])
+  @@index([userId, status])
+  @@index([teamId, status])
+  @@map("competition_registrations")
+}
+
+model CompetitionTeam {
+  id             String                @id @default(cuid())
+  competitionId  String                @map("competition_id")
+  name           String                @db.VarChar(80)
+  normalizedName String                @map("normalized_name") @db.VarChar(80)
+  leaderId       String                @map("leader_id")
+  status         CompetitionTeamStatus @default(FORMING)
+  registeredAt   DateTime?             @map("registered_at")
+  withdrawnAt    DateTime?             @map("withdrawn_at")
+  createdAt      DateTime              @default(now()) @map("created_at")
+  updatedAt      DateTime              @updatedAt @map("updated_at")
+
+  competition   Competition               @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  leader        User                      @relation("CompetitionTeamLeader", fields: [leaderId], references: [id], onDelete: Restrict)
+  members       CompetitionTeamMember[]
+  registrations CompetitionRegistration[]
+  auditLogs     CompetitionTeamAuditLog[]
+
+  @@unique([id, competitionId])
+  @@index([competitionId, status])
+  @@index([leaderId, status])
+  @@map("competition_teams")
+}
+
+model CompetitionTeamMember {
+  id            String                      @id @default(cuid())
+  teamId        String                      @map("team_id")
+  competitionId String                      @map("competition_id")
+  userId        String                      @map("user_id")
+  role          CompetitionTeamMemberRole   @default(MEMBER)
+  status        CompetitionTeamMemberStatus @default(INVITED)
+  invitedById   String?                     @map("invited_by_id")
+  invitedAt     DateTime                    @default(now()) @map("invited_at")
+  respondedAt   DateTime?                   @map("responded_at")
+  leftAt        DateTime?                   @map("left_at")
+  removedAt     DateTime?                   @map("removed_at")
+  createdAt     DateTime                    @default(now()) @map("created_at")
+  updatedAt     DateTime                    @updatedAt @map("updated_at")
+
+  team      CompetitionTeam @relation(fields: [teamId, competitionId], references: [id, competitionId], onDelete: Cascade)
+  user      User            @relation("CompetitionTeamMembership", fields: [userId], references: [id], onDelete: Restrict)
+  invitedBy User?           @relation("CompetitionTeamInviter", fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([teamId, status])
+  @@index([competitionId, userId, status])
+  @@index([userId, status])
+  @@map("competition_team_members")
+}
+
+model CompetitionTeamAuditLog {
+  id           String                     @id @default(cuid())
+  teamId       String                     @map("team_id")
+  actorUserId  String?                    @map("actor_user_id")
+  targetUserId String?                    @map("target_user_id")
+  action       CompetitionTeamAuditAction
+  metadata     Json?
+  createdAt    DateTime                   @default(now()) @map("created_at")
+
+  team       CompetitionTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  actorUser  User?           @relation("CompetitionTeamAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  targetUser User?           @relation("CompetitionTeamAuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([teamId, createdAt, id])
+  @@map("competition_team_audit_logs")
 }
