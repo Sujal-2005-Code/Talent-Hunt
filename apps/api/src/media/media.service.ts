@@ -9,7 +9,12 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MediaCategory, MediaProcessingStatus, MediaResourceType } from '@prisma/client';
+import {
+  MediaCategory,
+  MediaProcessingStatus,
+  MediaResourceType,
+  type Prisma,
+} from '@prisma/client';
 import type { SessionAuthenticatedUser } from '../auth/session.service';
 import type { EnvConfig } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
@@ -650,80 +655,88 @@ export class MediaService {
     authUser: SessionAuthenticatedUser,
     assetId: string,
   ): Promise<{ deleted: true; id: string; clearedProfileField: 'avatar' | 'cover' | null }> {
-    const asset = await this.prisma.mediaAsset.findUnique({
-      where: { id: assetId },
-      select: {
-        id: true,
-        ownerId: true,
-        providerAssetId: true,
-        resourceType: true,
-        status: true,
-      },
-    });
+    const deletionResult = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM media_assets WHERE id = ${assetId} FOR UPDATE`;
 
-    if (!asset || asset.status === MediaProcessingStatus.DELETED) {
-      throw new NotFoundException('Media asset not found.');
-    }
-
-    if (asset.ownerId !== authUser.id) {
-      throw new ForbiddenException('You do not have permission to delete this media asset.');
-    }
-
-    const [
-      portfolioReferenceCount,
-      achievementReferenceCount,
-      postReferenceCount,
-      competitionBannerReferenceCount,
-    ] = await Promise.all([
-      this.prisma.portfolioItem?.count({
-        where: { mediaAssetId: asset.id },
-      }) ?? 0,
-      this.prisma.achievement?.count({
-        where: { supportingMediaAssetId: asset.id },
-      }) ?? 0,
-      this.prisma.postMedia?.count({
-        where: {
-          mediaAssetId: asset.id,
-          post: { deletedAt: null },
+      const asset = await tx.mediaAsset.findUnique({
+        where: { id: assetId },
+        select: {
+          id: true,
+          ownerId: true,
+          providerAssetId: true,
+          resourceType: true,
+          status: true,
+          deletedAt: true,
         },
-      }) ?? 0,
-      this.prisma.competition?.count({
-        where: { bannerMediaId: asset.id },
-      }) ?? 0,
-    ]);
-
-    if (portfolioReferenceCount > 0) {
-      throw new ConflictException(
-        'This media asset is currently used in one or more portfolio items. Delete or update those portfolio items before deleting the asset.',
-      );
-    }
-
-    if (achievementReferenceCount > 0) {
-      throw new ConflictException(
-        'This media asset is currently attached to one or more achievements. Remove or update those achievements before deleting the asset.',
-      );
-    }
-
-    if (postReferenceCount > 0) {
-      throw new ConflictException(
-        'This media asset is currently attached to one or more active posts. Update or delete those posts before deleting the asset.',
-      );
-    }
-
-    if (competitionBannerReferenceCount > 0) {
-      throw new ConflictException(
-        'This media asset is currently used as a competition banner. Remove or replace that competition banner before deleting the asset.',
-      );
-    }
-
-    if (asset.status === MediaProcessingStatus.READY) {
-      await this.mediaStorageService.deleteAsset({
-        publicId: asset.providerAssetId,
-        resourceType: asset.resourceType,
       });
-    }
 
-    const clearedProfileField = await this.prisma.$transaction(async (tx) => {
+      if (!asset || asset.status === MediaProcessingStatus.DELETED || asset.deletedAt != null) {
+        throw new NotFoundException('Media asset not found.');
+      }
+
+      if (asset.ownerId !== authUser.id) {
+        throw new ForbiddenException('You do not have permission to delete this media asset.');
+      }
+
+      const [
+        portfolioReferenceCount,
+        achievementReferenceCount,
+        postReferenceCount,
+        competitionBannerReferenceCount,
+        competitionSubmissionReferenceCount,
+      ] = await Promise.all([
+        tx.portfolioItem?.count({
+          where: { mediaAssetId: asset.id },
+        }) ?? 0,
+        tx.achievement?.count({
+          where: { supportingMediaAssetId: asset.id },
+        }) ?? 0,
+        tx.postMedia?.count({
+          where: {
+            mediaAssetId: asset.id,
+            post: { deletedAt: null },
+          },
+        }) ?? 0,
+        tx.competition?.count({
+          where: { bannerMediaId: asset.id },
+        }) ?? 0,
+        tx.competitionSubmissionMedia.count({
+          where: { mediaAssetId: asset.id },
+        }),
+      ]);
+
+      if (portfolioReferenceCount > 0) {
+        throw new ConflictException(
+          'This media asset is currently used in one or more portfolio items. Delete or update those portfolio items before deleting the asset.',
+        );
+      }
+
+      if (achievementReferenceCount > 0) {
+        throw new ConflictException(
+          'This media asset is currently attached to one or more achievements. Remove or update those achievements before deleting the asset.',
+        );
+      }
+
+      if (postReferenceCount > 0) {
+        throw new ConflictException(
+          'This media asset is currently attached to one or more active posts. Update or delete those posts before deleting the asset.',
+        );
+      }
+
+      if (competitionBannerReferenceCount > 0) {
+        throw new ConflictException(
+          'This media asset is currently used as a competition banner. Remove or replace that competition banner before deleting the asset.',
+        );
+      }
+
+      if (competitionSubmissionReferenceCount > 0) {
+        throw new ConflictException(
+          'This media asset is currently attached to one or more competition submissions. Remove or update those submissions before deleting the asset.',
+        );
+      }
+
+      const previousStatus = asset.status;
+
       await tx.mediaAsset.update({
         where: { id: asset.id },
         data: {
@@ -737,99 +750,180 @@ export class MediaService {
         select: { avatarAssetId: true, coverAssetId: true },
       });
 
-      if (!profile) {
-        return null;
-      }
-
-      if (profile.avatarAssetId === asset.id) {
+      let clearedProfileField: 'avatar' | 'cover' | null = null;
+      if (profile?.avatarAssetId === asset.id) {
         await tx.userProfile.update({
           where: { userId: authUser.id },
           data: { avatarUrl: null, avatarAssetId: null },
         });
-        return 'avatar' as const;
-      }
-
-      if (profile.coverAssetId === asset.id) {
+        clearedProfileField = 'avatar';
+      } else if (profile?.coverAssetId === asset.id) {
         await tx.userProfile.update({
           where: { userId: authUser.id },
           data: { coverUrl: null, coverAssetId: null },
         });
-        return 'cover' as const;
+        clearedProfileField = 'cover';
       }
 
-      return null;
+      return {
+        id: asset.id,
+        providerAssetId: asset.providerAssetId,
+        resourceType: asset.resourceType,
+        previousStatus,
+        clearedProfileField,
+      };
     });
+
+    if (deletionResult.previousStatus === MediaProcessingStatus.READY) {
+      await this.mediaStorageService.deleteAsset({
+        publicId: deletionResult.providerAssetId,
+        resourceType: deletionResult.resourceType,
+      });
+    }
 
     return {
       deleted: true,
-      id: asset.id,
-      clearedProfileField,
+      id: deletionResult.id,
+      clearedProfileField: deletionResult.clearedProfileField,
     };
   }
 
-  async deleteUnreferencedAssetById(assetId: string): Promise<boolean> {
-    const asset = await this.prisma.mediaAsset.findUnique({
+  /**
+   * Transactional MediaAsset lock contract for attachment workflows (e.g., competition submissions).
+   * Must be called inside an active Prisma transaction (`tx`) before creating the reference row,
+   * retaining the `FOR UPDATE` row lock until the enclosing transaction commits.
+   */
+  async lockReadyAssetForAttachment(
+    tx: Prisma.TransactionClient,
+    assetId: string,
+    allowedOwnerIds: readonly string[],
+  ): Promise<{
+    id: string;
+    ownerId: string;
+    resourceType: MediaResourceType;
+    category: MediaCategory;
+    status: MediaProcessingStatus;
+    deletedAt: Date | null;
+  }> {
+    await tx.$queryRaw`SELECT id FROM media_assets WHERE id = ${assetId} FOR UPDATE`;
+
+    const asset = await tx.mediaAsset.findUnique({
       where: { id: assetId },
       select: {
         id: true,
-        providerAssetId: true,
+        ownerId: true,
         resourceType: true,
+        category: true,
         status: true,
+        deletedAt: true,
       },
     });
 
-    if (!asset || asset.status === MediaProcessingStatus.DELETED) {
-      return false;
+    if (!asset || asset.status === MediaProcessingStatus.DELETED || asset.deletedAt != null) {
+      throw new NotFoundException('Media asset not found.');
     }
 
-    const [profileRefs, portfolioRefs, achievementRefs, postRefs, competitionBannerRefs] =
-      await Promise.all([
-        this.prisma.userProfile?.count({
+    if (asset.status !== MediaProcessingStatus.READY) {
+      throw new BadRequestException('Media asset is not ready for attachment.');
+    }
+
+    if (!allowedOwnerIds.includes(asset.ownerId)) {
+      throw new ForbiddenException('You do not have permission to attach this media asset.');
+    }
+
+    return asset;
+  }
+
+  async deleteUnreferencedAssetById(assetId: string): Promise<boolean> {
+    const deletionResult = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM media_assets WHERE id = ${assetId} FOR UPDATE`;
+
+      const asset = await tx.mediaAsset.findUnique({
+        where: { id: assetId },
+        select: {
+          id: true,
+          providerAssetId: true,
+          resourceType: true,
+          status: true,
+          deletedAt: true,
+        },
+      });
+
+      if (!asset || asset.status === MediaProcessingStatus.DELETED || asset.deletedAt != null) {
+        return null;
+      }
+
+      const [
+        profileRefs,
+        portfolioRefs,
+        achievementRefs,
+        postRefs,
+        competitionBannerRefs,
+        competitionSubmissionRefs,
+      ] = await Promise.all([
+        tx.userProfile?.count({
           where: {
             OR: [{ avatarAssetId: asset.id }, { coverAssetId: asset.id }],
           },
         }) ?? 0,
-        this.prisma.portfolioItem?.count({
+        tx.portfolioItem?.count({
           where: { mediaAssetId: asset.id },
         }) ?? 0,
-        this.prisma.achievement?.count({
+        tx.achievement?.count({
           where: { supportingMediaAssetId: asset.id },
         }) ?? 0,
-        this.prisma.postMedia?.count({
+        tx.postMedia?.count({
           where: {
             mediaAssetId: asset.id,
             post: { deletedAt: null },
           },
         }) ?? 0,
-        this.prisma.competition?.count({
+        tx.competition?.count({
           where: { bannerMediaId: asset.id },
         }) ?? 0,
+        tx.competitionSubmissionMedia.count({
+          where: { mediaAssetId: asset.id },
+        }),
       ]);
 
-    if (
-      profileRefs > 0 ||
-      portfolioRefs > 0 ||
-      achievementRefs > 0 ||
-      postRefs > 0 ||
-      competitionBannerRefs > 0
-    ) {
+      if (
+        profileRefs > 0 ||
+        portfolioRefs > 0 ||
+        achievementRefs > 0 ||
+        postRefs > 0 ||
+        competitionBannerRefs > 0 ||
+        competitionSubmissionRefs > 0
+      ) {
+        return null;
+      }
+
+      const previousStatus = asset.status;
+
+      await tx.mediaAsset.update({
+        where: { id: asset.id },
+        data: {
+          status: MediaProcessingStatus.DELETED,
+          deletedAt: new Date(),
+        },
+      });
+
+      return {
+        providerAssetId: asset.providerAssetId,
+        resourceType: asset.resourceType,
+        previousStatus,
+      };
+    });
+
+    if (!deletionResult) {
       return false;
     }
 
-    if (asset.status === MediaProcessingStatus.READY) {
+    if (deletionResult.previousStatus === MediaProcessingStatus.READY) {
       await this.mediaStorageService.deleteAsset({
-        publicId: asset.providerAssetId,
-        resourceType: asset.resourceType,
+        publicId: deletionResult.providerAssetId,
+        resourceType: deletionResult.resourceType,
       });
     }
-
-    await this.prisma.mediaAsset.update({
-      where: { id: asset.id },
-      data: {
-        status: MediaProcessingStatus.DELETED,
-        deletedAt: new Date(),
-      },
-    });
 
     return true;
   }

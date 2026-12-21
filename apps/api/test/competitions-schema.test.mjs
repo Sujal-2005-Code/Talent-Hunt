@@ -35,6 +35,9 @@ test('MediaService.deleteAsset and deleteUnreferencedAssetById protect competiti
     postMedia: { count: async () => 0 },
     userProfile: { count: async () => 0 },
     competition: { count: async () => 1 },
+    competitionSubmissionMedia: { count: async () => 0 },
+    $queryRaw: async () => [],
+    $transaction: async (fn) => fn(mockPrisma),
   };
 
   const mediaService = new MediaService(

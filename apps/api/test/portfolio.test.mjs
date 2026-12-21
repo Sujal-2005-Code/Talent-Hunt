@@ -322,6 +322,8 @@ function createPortfolioMemoryHarness() {
         return existing;
       },
     },
+    competitionSubmissionMedia: { count: async () => 0 },
+    $queryRaw: async () => [],
     $transaction: async (callbackOrQueries) => {
       if (Array.isArray(callbackOrQueries)) {
         return Promise.all(callbackOrQueries);

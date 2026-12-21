@@ -31,6 +31,7 @@ export const PERMISSION_KEYS = [
   'competition:participate',
   'competition:manage',
   'competition:manage_all',
+  'competition:disqualify',
   'talent:discover',
   'recruiter:manage_org',
   'opportunity:manage_self',
@@ -126,6 +127,10 @@ export const PERMISSION_DEFINITIONS: readonly PermissionDefinition[] = [
     key: 'competition:manage_all',
     description: 'Manage, publish, and cancel any administrator Talent Arena competition',
   },
+  {
+    key: 'competition:disqualify',
+    description: 'Disqualify competition registrations or submissions',
+  },
   { key: 'talent:discover', description: 'Access recruiter talent discovery workflows' },
   { key: 'recruiter:manage_org', description: 'Manage organization and recruiter profile' },
   { key: 'opportunity:manage_self', description: 'Create and manage own opportunity listings' },
@@ -183,6 +188,7 @@ export const ROLE_PERMISSION_MAP: Record<PlatformRole, readonly PermissionKey[]>
     'admin:manage_roles',
     'admin:manage_settings',
     'competition:manage',
+    'competition:disqualify',
   ],
   [UserRole.SUPER_ADMIN]: [...PERMISSION_KEYS],
 };
