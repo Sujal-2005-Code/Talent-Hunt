@@ -29,6 +29,8 @@ export const PERMISSION_KEYS = [
   'content:publish_self',
   'content:engage',
   'competition:participate',
+  'competition:manage',
+  'competition:manage_all',
   'talent:discover',
   'recruiter:manage_org',
   'opportunity:manage_self',
@@ -116,6 +118,14 @@ export const PERMISSION_DEFINITIONS: readonly PermissionDefinition[] = [
   { key: 'content:publish_self', description: 'Publish and manage own creative posts' },
   { key: 'content:engage', description: 'Like and bookmark eligible public creator posts' },
   { key: 'competition:participate', description: 'Register and submit entries to competitions' },
+  {
+    key: 'competition:manage',
+    description: 'Create, edit, publish, and cancel own Talent Arena competitions',
+  },
+  {
+    key: 'competition:manage_all',
+    description: 'Manage, publish, and cancel any administrator Talent Arena competition',
+  },
   { key: 'talent:discover', description: 'Access recruiter talent discovery workflows' },
   { key: 'recruiter:manage_org', description: 'Manage organization and recruiter profile' },
   { key: 'opportunity:manage_self', description: 'Create and manage own opportunity listings' },
@@ -172,6 +182,7 @@ export const ROLE_PERMISSION_MAP: Record<PlatformRole, readonly PermissionKey[]>
     'admin:access',
     'admin:manage_roles',
     'admin:manage_settings',
+    'competition:manage',
   ],
   [UserRole.SUPER_ADMIN]: [...PERMISSION_KEYS],
 };

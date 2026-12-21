@@ -172,6 +172,15 @@ enum CompetitionStatus {
   @@map("competition_status")
 }
 
+enum CompetitionAuditAction {
+  CREATED
+  UPDATED
+  PUBLISHED
+  CANCELLED
+
+  @@map("competition_audit_action")
+}
+
 model User {
   id              String        @id @default(cuid())
   fullName        String        @map("full_name") @db.VarChar(120)
@@ -208,6 +217,9 @@ model User {
   following                Follow[]                       @relation("UserFollowing")
   followers                Follow[]                       @relation("UserFollowers")
   createdCompetitions      Competition[]                  @relation("CompetitionCreator")
+  publishedCompetitions    Competition[]                  @relation("CompetitionPublisher")
+  cancelledCompetitions    Competition[]                  @relation("CompetitionCanceller")
+  competitionAuditLogs     CompetitionAuditLog[]          @relation("CompetitionAuditActor")
 
   @@index([status])
   @@index([createdAt])
@@ -732,36 +744,42 @@ model Follow {
 }
 
 model Competition {
-  id                String                       @id @default(cuid())
-  slug              String                       @unique @db.VarChar(120)
-  title             String                       @db.VarChar(160)
-  description       String                       @db.VarChar(4000)
-  rules             String                       @db.VarChar(8000)
-  categoryId        String?                      @map("category_id")
-  bannerMediaId     String?                      @map("banner_media_id")
-  participationMode CompetitionParticipationMode @default(INDIVIDUAL) @map("participation_mode")
-  minTeamSize       Int                          @default(1) @map("min_team_size")
-  maxTeamSize       Int                          @default(1) @map("max_team_size")
-  maxParticipants   Int?                         @map("max_participants")
-  registrationStart DateTime                     @map("registration_start")
-  registrationEnd   DateTime                     @map("registration_end")
-  competitionStart  DateTime                     @map("competition_start")
-  submissionEnd     DateTime                     @map("submission_end")
-  competitionEnd    DateTime                     @map("competition_end")
-  judgingStart      DateTime                     @map("judging_start")
-  judgingEnd        DateTime                     @map("judging_end")
-  status            CompetitionStatus            @default(DRAFT)
-  createdById       String                       @map("created_by_id")
-  publishedAt       DateTime?                    @map("published_at")
-  cancelledAt       DateTime?                    @map("cancelled_at")
-  archivedAt        DateTime?                    @map("archived_at")
-  createdAt         DateTime                     @default(now()) @map("created_at")
-  updatedAt         DateTime                     @updatedAt @map("updated_at")
+  id                 String                       @id @default(cuid())
+  slug               String                       @unique @db.VarChar(120)
+  title              String                       @db.VarChar(160)
+  description        String                       @db.VarChar(4000)
+  rules              String                       @db.VarChar(8000)
+  categoryId         String?                      @map("category_id")
+  bannerMediaId      String?                      @map("banner_media_id")
+  participationMode  CompetitionParticipationMode @default(INDIVIDUAL) @map("participation_mode")
+  minTeamSize        Int                          @default(1) @map("min_team_size")
+  maxTeamSize        Int                          @default(1) @map("max_team_size")
+  maxParticipants    Int?                         @map("max_participants")
+  registrationStart  DateTime                     @map("registration_start")
+  registrationEnd    DateTime                     @map("registration_end")
+  competitionStart   DateTime                     @map("competition_start")
+  submissionEnd      DateTime                     @map("submission_end")
+  competitionEnd     DateTime                     @map("competition_end")
+  judgingStart       DateTime                     @map("judging_start")
+  judgingEnd         DateTime                     @map("judging_end")
+  status             CompetitionStatus            @default(DRAFT)
+  createdById        String                       @map("created_by_id")
+  publishedById      String?                      @map("published_by_id")
+  publishedAt        DateTime?                    @map("published_at")
+  cancelledById      String?                      @map("cancelled_by_id")
+  cancelledAt        DateTime?                    @map("cancelled_at")
+  cancellationReason String?                      @map("cancellation_reason") @db.VarChar(500)
+  archivedAt         DateTime?                    @map("archived_at")
+  createdAt          DateTime                     @default(now()) @map("created_at")
+  updatedAt          DateTime                     @updatedAt @map("updated_at")
 
   category       TalentCategory?            @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   bannerMedia    MediaAsset?                @relation(fields: [bannerMediaId], references: [id], onDelete: Restrict)
   createdBy      User                       @relation("CompetitionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  publishedBy    User?                      @relation("CompetitionPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
+  cancelledBy    User?                      @relation("CompetitionCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
   eligibleSkills CompetitionEligibleSkill[]
+  auditLogs      CompetitionAuditLog[]
 
   @@index([status, registrationStart])
   @@index([categoryId, status])
@@ -781,4 +799,23 @@ model CompetitionEligibleSkill {
   @@id([competitionId, skillId])
   @@index([skillId])
   @@map("competition_eligible_skills")
+}
+
+model CompetitionAuditLog {
+  id             String                 @id @default(cuid())
+  competitionId  String                 @map("competition_id")
+  actorUserId    String?                @map("actor_user_id")
+  action         CompetitionAuditAction
+  previousStatus CompetitionStatus?     @map("previous_status")
+  newStatus      CompetitionStatus?     @map("new_status")
+  reason         String?                @db.VarChar(500)
+  metadata       Json?
+  createdAt      DateTime               @default(now()) @map("created_at")
+
+  competition Competition @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  actorUser   User?       @relation("CompetitionAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([competitionId, createdAt, id])
+  @@index([actorUserId, createdAt])
+  @@map("competition_audit_logs")
 }
