@@ -9,12 +9,15 @@ import { CompetitionsPublicController } from './competitions-public.controller';
 import { CompetitionsPublicService } from './competitions-public.service';
 import { CompetitionsRegistrationController } from './competitions-registration.controller';
 import { CompetitionsRegistrationService } from './competitions-registration.service';
+import { CompetitionsTeamsController } from './competitions-teams.controller';
+import { CompetitionsTeamsService } from './competitions-teams.service';
 
 @Module({
   imports: [PrismaModule, AuthModule, RbacCoreModule],
   controllers: [
     CompetitionsAdminController,
     CompetitionsRegistrationController,
+    CompetitionsTeamsController,
     CompetitionsPublicController,
   ],
   providers: [
@@ -22,12 +25,14 @@ import { CompetitionsRegistrationService } from './competitions-registration.ser
     CompetitionsPublicService,
     CompetitionEligibilityService,
     CompetitionsRegistrationService,
+    CompetitionsTeamsService,
   ],
   exports: [
     CompetitionsAdminService,
     CompetitionsPublicService,
     CompetitionEligibilityService,
     CompetitionsRegistrationService,
+    CompetitionsTeamsService,
   ],
 })
 export class CompetitionsModule {}
