@@ -971,3 +971,256 @@ test('Live PostgreSQL team corrections: ACCEPTED+INVITED cap, concurrent invites
     await prisma.$disconnect();
   }
 });
+
+test('Live PostgreSQL withdrawn team lifecycle: leave, remove, leadership transfer, pending invite decline, and re-participation', async () => {
+  const prisma = new PrismaClient();
+  await prisma.$connect();
+
+  const eligibilityService = new CompetitionEligibilityService(prisma);
+  const regService = new CompetitionsRegistrationService(prisma, eligibilityService);
+  const teamsService = new CompetitionsTeamsService(prisma, eligibilityService);
+
+  const runId = crypto.randomBytes(4).toString('hex');
+  const adminId = `wd_admin_${runId}`;
+  const users = Array.from({ length: 6 }, (_, i) => ({
+    id: `wd_u${i}_${runId}`,
+    username: `wd_u${i}_${runId}`.slice(0, 30),
+  }));
+  const [u0, u1, u2, u3, u4, u5] = users;
+  const compSlug = `wd-comp-${runId}`;
+  let compId;
+
+  const regStart = new Date('2028-11-01T10:00:00.000Z');
+  const regEnd = new Date('2028-11-08T10:00:00.000Z');
+  const insideWindow = new Date(regStart.getTime() + 60_000);
+
+  try {
+    const talentRole = await prisma.role.upsert({
+      where: { name: UserRole.TALENT },
+      update: {},
+      create: { name: UserRole.TALENT, description: 'Talent role', isSystem: true },
+    });
+
+    await prisma.user.create({
+      data: {
+        id: adminId,
+        fullName: 'Withdraw Admin',
+        email: `${adminId}@example.test`,
+        passwordHash: 'hash',
+        role: UserRole.ADMIN,
+        status: AccountStatus.ACTIVE,
+        emailVerified: true,
+      },
+    });
+
+    for (const u of users) {
+      await prisma.user.create({
+        data: {
+          id: u.id,
+          fullName: `Talent ${u.username}`,
+          email: `${u.id}@example.test`,
+          passwordHash: 'hash',
+          role: UserRole.TALENT,
+          status: AccountStatus.ACTIVE,
+          emailVerified: true,
+          userRoles: { create: [{ roleId: talentRole.id }] },
+          userProfile: {
+            create: {
+              username: u.username,
+              displayName: `Display ${u.username}`,
+              commonStatus: OnboardingProgressState.COMPLETED,
+            },
+          },
+          talentProfile: {
+            create: { onboardingStatus: OnboardingProgressState.COMPLETED },
+          },
+        },
+      });
+    }
+
+    const comp = await prisma.competition.create({
+      data: {
+        slug: compSlug,
+        title: `Withdrawn Team Comp ${runId}`,
+        description: 'Withdrawn team lifecycle test',
+        rules: 'Rules',
+        participationMode: CompetitionParticipationMode.BOTH,
+        minTeamSize: 2,
+        maxTeamSize: 5,
+        maxParticipants: 2,
+        status: CompetitionStatus.PUBLISHED,
+        createdById: adminId,
+        registrationStart: regStart,
+        registrationEnd: regEnd,
+        competitionStart: new Date('2028-11-02T10:00:00.000Z'),
+        submissionEnd: new Date('2028-11-15T10:00:00.000Z'),
+        judgingStart: new Date('2028-11-16T10:00:00.000Z'),
+        judgingEnd: new Date('2028-11-20T10:00:00.000Z'),
+        competitionEnd: new Date('2028-11-21T10:00:00.000Z'),
+      },
+    });
+    compId = comp.id;
+
+    // Create team with u0 (leader), u1, u2, u3 ACCEPTED, and u4 INVITED
+    const { team: wdTeam } = await teamsService.createTeam(
+      makeAuthUser(u0.id),
+      compSlug,
+      { name: `Withdraw Team ${runId}` },
+      insideWindow,
+    );
+    for (const member of [u1, u2, u3, u4]) {
+      await teamsService.inviteMember(
+        makeAuthUser(u0.id),
+        compSlug,
+        wdTeam.id,
+        { username: member.username },
+        insideWindow,
+      );
+    }
+    for (const acceptedMember of [u1, u2, u3]) {
+      await teamsService.acceptInvite(
+        makeAuthUser(acceptedMember.id),
+        compSlug,
+        wdTeam.id,
+        insideWindow,
+      );
+    }
+
+    await teamsService.registerTeam(makeAuthUser(u0.id), compSlug, wdTeam.id, insideWindow);
+
+    // Withdraw team -> team & registration WITHDRAWN, capacity released, pending invite (u4) DECLINED
+    const withdrawn = await teamsService.withdrawTeam(
+      makeAuthUser(u0.id),
+      compSlug,
+      wdTeam.id,
+      { reason: 'Changing participation plan' },
+      insideWindow,
+    );
+    assert.equal(withdrawn.team.status, CompetitionTeamStatus.WITHDRAWN);
+    assert.equal(withdrawn.registration.status, CompetitionRegistrationStatus.WITHDRAWN);
+
+    const u4Invite = await prisma.competitionTeamMember.findFirstOrThrow({
+      where: { teamId: wdTeam.id, userId: u4.id },
+      select: { status: true },
+    });
+    assert.equal(u4Invite.status, CompetitionTeamMemberStatus.DECLINED);
+
+    // Withdrawn team cannot invite, accept invites, or register again
+    await assert.rejects(
+      () =>
+        teamsService.inviteMember(
+          makeAuthUser(u0.id),
+          compSlug,
+          wdTeam.id,
+          { username: u5.username },
+          insideWindow,
+        ),
+      ConflictException,
+    );
+    await assert.rejects(
+      () => teamsService.acceptInvite(makeAuthUser(u4.id), compSlug, wdTeam.id, insideWindow),
+      ConflictException,
+    );
+    await assert.rejects(
+      () => teamsService.registerTeam(makeAuthUser(u0.id), compSlug, wdTeam.id, insideWindow),
+      ConflictException,
+    );
+
+    // Non-leader u1 leaves withdrawn team -> can register individually in BOTH competition
+    const leftU1 = await teamsService.leaveTeam(
+      makeAuthUser(u1.id),
+      compSlug,
+      wdTeam.id,
+      insideWindow,
+    );
+    assert.equal(leftU1.member.status, CompetitionTeamMemberStatus.LEFT);
+    const indivU1 = await regService.registerIndividual(
+      makeAuthUser(u1.id),
+      compSlug,
+      insideWindow,
+    );
+    assert.equal(indivU1.registration.status, CompetitionRegistrationStatus.REGISTERED);
+
+    // Leader u0 removes u2 from withdrawn team -> u2 can create another team
+    const removedU2 = await teamsService.removeMember(
+      makeAuthUser(u0.id),
+      compSlug,
+      wdTeam.id,
+      u2.id,
+      insideWindow,
+    );
+    assert.equal(removedU2.member.status, CompetitionTeamMemberStatus.REMOVED);
+    const { team: newTeamU2 } = await teamsService.createTeam(
+      makeAuthUser(u2.id),
+      compSlug,
+      { name: `Fresh Team ${runId}` },
+      insideWindow,
+    );
+    assert.equal(newTeamU2.leaderId, u2.id);
+
+    // Leader u0 transfers leadership to u3 on withdrawn team -> u0 can now leave
+    const transferred = await teamsService.transferLeadership(
+      makeAuthUser(u0.id),
+      compSlug,
+      wdTeam.id,
+      { targetUserId: u3.id },
+      insideWindow,
+    );
+    assert.equal(transferred.team.leaderId, u3.id);
+
+    const leftU0 = await teamsService.leaveTeam(
+      makeAuthUser(u0.id),
+      compSlug,
+      wdTeam.id,
+      insideWindow,
+    );
+    assert.equal(leftU0.member.status, CompetitionTeamMemberStatus.LEFT);
+
+    // Capacity was released: newTeamU2 (with u4) can register as 2nd slot (u1 individual + newTeamU2)
+    await teamsService.inviteMember(
+      makeAuthUser(u2.id),
+      compSlug,
+      newTeamU2.id,
+      { username: u4.username },
+      insideWindow,
+    );
+    await teamsService.acceptInvite(makeAuthUser(u4.id), compSlug, newTeamU2.id, insideWindow);
+    const regNewTeam = await teamsService.registerTeam(
+      makeAuthUser(u2.id),
+      compSlug,
+      newTeamU2.id,
+      insideWindow,
+    );
+    assert.equal(regNewTeam.team.status, CompetitionTeamStatus.REGISTERED);
+
+    // Roster changes on withdrawn team are rejected at/after registrationEnd
+    await assert.rejects(
+      () =>
+        teamsService.transferLeadership(
+          makeAuthUser(u3.id),
+          compSlug,
+          wdTeam.id,
+          { targetUserId: u3.id },
+          regEnd,
+        ),
+      ConflictException,
+    );
+    await assert.rejects(
+      () => teamsService.leaveTeam(makeAuthUser(u3.id), compSlug, wdTeam.id, regEnd),
+      ConflictException,
+    );
+    await assert.rejects(
+      () => teamsService.removeMember(makeAuthUser(u3.id), compSlug, wdTeam.id, u3.id, regEnd),
+      ConflictException,
+    );
+  } finally {
+    if (compId) {
+      await prisma.competitionRegistration.deleteMany({ where: { competitionId: compId } });
+      await prisma.competition.deleteMany({ where: { id: compId } });
+    }
+    await prisma.user.deleteMany({
+      where: { id: { in: [adminId, ...users.map((u) => u.id)] } },
+    });
+    await prisma.$disconnect();
+  }
+});

@@ -765,61 +765,25 @@ export class CompetitionsTeamsService {
             competition.id,
           );
 
-          const memberIndividualRegs = await tx.competitionRegistration.findMany({
+          await this.eligibilityService.assertUserHasNoDisqualifiedParticipation(
+            tx,
+            competition.id,
+            member.userId,
+          );
+
+          const memberIndividualReg = await tx.competitionRegistration.findFirst({
             where: {
               competitionId: competition.id,
               userId: member.userId,
               registrationType: CompetitionRegistrationType.INDIVIDUAL,
-              status: {
-                in: [
-                  CompetitionRegistrationStatus.REGISTERED,
-                  CompetitionRegistrationStatus.DISQUALIFIED,
-                ],
-              },
-            },
-            select: { status: true },
-          });
-
-          if (
-            memberIndividualRegs.some(
-              (reg) => reg.status === CompetitionRegistrationStatus.DISQUALIFIED,
-            )
-          ) {
-            throw new ForbiddenException(
-              'A team member has been disqualified from this competition.',
-            );
-          }
-
-          if (
-            memberIndividualRegs.some(
-              (reg) => reg.status === CompetitionRegistrationStatus.REGISTERED,
-            )
-          ) {
-            throw new ConflictException(
-              'A team member already has an active individual registration in this competition.',
-            );
-          }
-
-          const disqualifiedTeamMembership = await tx.competitionTeamMember.findFirst({
-            where: {
-              competitionId: competition.id,
-              userId: member.userId,
-              status: CompetitionTeamMemberStatus.ACCEPTED,
-              team: {
-                registrations: {
-                  some: {
-                    registrationType: CompetitionRegistrationType.TEAM,
-                    status: CompetitionRegistrationStatus.DISQUALIFIED,
-                  },
-                },
-              },
+              status: CompetitionRegistrationStatus.REGISTERED,
             },
             select: { id: true },
           });
 
-          if (disqualifiedTeamMembership) {
-            throw new ForbiddenException(
-              'A team member belongs to a disqualified team in this competition.',
+          if (memberIndividualReg) {
+            throw new ConflictException(
+              'A team member already has an active individual registration in this competition.',
             );
           }
         }
@@ -987,6 +951,42 @@ export class CompetitionsTeamsService {
         throw new ConflictException('Team status changed concurrently.');
       }
 
+      const pendingInvites = await tx.competitionTeamMember.findMany({
+        where: {
+          teamId: team.id,
+          status: CompetitionTeamMemberStatus.INVITED,
+        },
+        select: {
+          id: true,
+          userId: true,
+        },
+      });
+
+      if (pendingInvites.length > 0) {
+        await tx.competitionTeamMember.updateMany({
+          where: {
+            id: { in: pendingInvites.map((inv) => inv.id) },
+            status: CompetitionTeamMemberStatus.INVITED,
+          },
+          data: {
+            status: CompetitionTeamMemberStatus.DECLINED,
+            respondedAt: referenceDate,
+          },
+        });
+
+        await tx.competitionTeamAuditLog.createMany({
+          data: pendingInvites.map((inv) => ({
+            teamId: team.id,
+            actorUserId: authUser.id,
+            targetUserId: inv.userId,
+            action: CompetitionTeamAuditAction.INVITE_DECLINED,
+            metadata: {
+              reason: 'TEAM_WITHDRAWN',
+            },
+          })),
+        });
+      }
+
       await tx.competitionTeamAuditLog.create({
         data: {
           teamId: team.id,
@@ -995,6 +995,7 @@ export class CompetitionsTeamsService {
           metadata: {
             registrationId: activeRegistration.id,
             reason: dto.reason ?? null,
+            declinedPendingInviteCount: pendingInvites.length,
           },
         },
       });
@@ -1064,7 +1065,10 @@ export class CompetitionsTeamsService {
 
       const team = await this.lockTeamForUpdate(tx, competition.id, teamId);
 
-      if (team.status !== CompetitionTeamStatus.FORMING) {
+      if (
+        team.status !== CompetitionTeamStatus.FORMING &&
+        team.status !== CompetitionTeamStatus.WITHDRAWN
+      ) {
         throw new ConflictException('Cannot leave a team after it has been registered or closed.');
       }
 
@@ -1166,7 +1170,10 @@ export class CompetitionsTeamsService {
         throw new ForbiddenException('Only the team leader can remove members.');
       }
 
-      if (team.status !== CompetitionTeamStatus.FORMING) {
+      if (
+        team.status !== CompetitionTeamStatus.FORMING &&
+        team.status !== CompetitionTeamStatus.WITHDRAWN
+      ) {
         throw new ConflictException(
           'Cannot remove members after the team has been registered or closed.',
         );
@@ -1262,8 +1269,13 @@ export class CompetitionsTeamsService {
 
       const lockedTeam = await this.lockTeamForUpdate(tx, competition.id, teamId);
 
-      if (lockedTeam.status !== CompetitionTeamStatus.FORMING) {
-        throw new ConflictException('Leadership transfer is only permitted for FORMING teams.');
+      if (
+        lockedTeam.status !== CompetitionTeamStatus.FORMING &&
+        lockedTeam.status !== CompetitionTeamStatus.WITHDRAWN
+      ) {
+        throw new ConflictException(
+          'Leadership transfer is only permitted for FORMING or WITHDRAWN teams.',
+        );
       }
 
       if (lockedTeam.leaderId !== authUser.id) {
@@ -1424,53 +1436,25 @@ export class CompetitionsTeamsService {
     competitionId: string,
     userId: string,
   ): Promise<void> {
-    const individualRegs = await tx.competitionRegistration.findMany({
+    await this.eligibilityService.assertUserHasNoDisqualifiedParticipation(
+      tx,
+      competitionId,
+      userId,
+    );
+
+    const individualReg = await tx.competitionRegistration.findFirst({
       where: {
         competitionId,
         userId,
         registrationType: CompetitionRegistrationType.INDIVIDUAL,
-        status: {
-          in: [
-            CompetitionRegistrationStatus.REGISTERED,
-            CompetitionRegistrationStatus.DISQUALIFIED,
-          ],
-        },
-      },
-      select: { status: true },
-    });
-
-    if (individualRegs.some((reg) => reg.status === CompetitionRegistrationStatus.DISQUALIFIED)) {
-      throw new ForbiddenException(
-        'User has been disqualified from this competition and cannot join a team.',
-      );
-    }
-
-    if (individualRegs.some((reg) => reg.status === CompetitionRegistrationStatus.REGISTERED)) {
-      throw new ConflictException(
-        'User already has an active individual registration in this competition.',
-      );
-    }
-
-    const disqualifiedTeamMembership = await tx.competitionTeamMember.findFirst({
-      where: {
-        competitionId,
-        userId,
-        status: CompetitionTeamMemberStatus.ACCEPTED,
-        team: {
-          registrations: {
-            some: {
-              registrationType: CompetitionRegistrationType.TEAM,
-              status: CompetitionRegistrationStatus.DISQUALIFIED,
-            },
-          },
-        },
+        status: CompetitionRegistrationStatus.REGISTERED,
       },
       select: { id: true },
     });
 
-    if (disqualifiedTeamMembership) {
-      throw new ForbiddenException(
-        'User belongs to a disqualified team in this competition and cannot participate.',
+    if (individualReg) {
+      throw new ConflictException(
+        'User already has an active individual registration in this competition.',
       );
     }
 

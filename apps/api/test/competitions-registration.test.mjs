@@ -549,6 +549,25 @@ test('Live PostgreSQL individual registration, eligibility, boundaries, capacity
       where: { competitionId: compIndiv.id, userId: t4 },
     });
     assert.equal(t4Count, 0);
+
+    // 10. Accepted member of a DISQUALIFIED team receives 403 Forbidden on registerIndividual
+    // and no extra registration row is created (while non-disqualified ACCEPTED team still returns 409)
+    await prisma.competitionRegistration.updateMany({
+      where: { competitionId: compBoth.id, teamId: team.id },
+      data: { status: CompetitionRegistrationStatus.DISQUALIFIED },
+    });
+    await assert.rejects(
+      () => service.registerIndividual(makeAuthUser(t1), compBothSlug, insideWindow),
+      ForbiddenException,
+    );
+    const t1IndivCount = await prisma.competitionRegistration.count({
+      where: {
+        competitionId: compBoth.id,
+        userId: t1,
+        registrationType: CompetitionRegistrationType.INDIVIDUAL,
+      },
+    });
+    assert.equal(t1IndivCount, 0);
   } finally {
     await prisma.competitionRegistration.deleteMany({
       where: { competitionId: { in: createdCompIds } },

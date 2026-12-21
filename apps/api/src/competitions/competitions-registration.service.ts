@@ -1,9 +1,4 @@
-import {
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   CompetitionParticipationMode,
   CompetitionRegistrationStatus,
@@ -101,39 +96,25 @@ export class CompetitionsRegistrationService {
           competition.id,
         );
 
-        const existingRegistrations = await tx.competitionRegistration.findMany({
+        await this.eligibilityService.assertUserHasNoDisqualifiedParticipation(
+          tx,
+          competition.id,
+          authUser.id,
+        );
+
+        const existingRegistration = await tx.competitionRegistration.findFirst({
           where: {
             competitionId: competition.id,
             userId: authUser.id,
             registrationType: CompetitionRegistrationType.INDIVIDUAL,
-            status: {
-              in: [
-                CompetitionRegistrationStatus.REGISTERED,
-                CompetitionRegistrationStatus.DISQUALIFIED,
-              ],
-            },
+            status: CompetitionRegistrationStatus.REGISTERED,
           },
           select: {
             id: true,
-            status: true,
           },
         });
 
-        if (
-          existingRegistrations.some(
-            (reg) => reg.status === CompetitionRegistrationStatus.DISQUALIFIED,
-          )
-        ) {
-          throw new ForbiddenException(
-            'You have been disqualified from this competition and cannot re-register.',
-          );
-        }
-
-        if (
-          existingRegistrations.some(
-            (reg) => reg.status === CompetitionRegistrationStatus.REGISTERED,
-          )
-        ) {
+        if (existingRegistration) {
           throw new ConflictException('You are already registered for this competition.');
         }
 

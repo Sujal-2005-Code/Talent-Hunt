@@ -9,7 +9,9 @@ import {
   AccountStatus,
   CompetitionParticipationMode,
   CompetitionRegistrationStatus,
+  CompetitionRegistrationType,
   CompetitionStatus,
+  CompetitionTeamMemberStatus,
   Prisma,
   UserRole,
 } from '@prisma/client';
@@ -217,6 +219,51 @@ export class CompetitionEligibilityService {
 
     if (occupiedCount >= competition.maxParticipants) {
       throw new ConflictException('Competition has reached maximum participant capacity.');
+    }
+  }
+
+  async assertUserHasNoDisqualifiedParticipation(
+    tx: Prisma.TransactionClient,
+    competitionId: string,
+    userId: string,
+  ): Promise<void> {
+    const disqualifiedIndividual = await tx.competitionRegistration.findFirst({
+      where: {
+        competitionId,
+        userId,
+        registrationType: CompetitionRegistrationType.INDIVIDUAL,
+        status: CompetitionRegistrationStatus.DISQUALIFIED,
+      },
+      select: { id: true },
+    });
+
+    if (disqualifiedIndividual) {
+      throw new ForbiddenException(
+        'You have been disqualified from this competition and cannot participate.',
+      );
+    }
+
+    const disqualifiedTeamMembership = await tx.competitionTeamMember.findFirst({
+      where: {
+        competitionId,
+        userId,
+        status: CompetitionTeamMemberStatus.ACCEPTED,
+        team: {
+          registrations: {
+            some: {
+              registrationType: CompetitionRegistrationType.TEAM,
+              status: CompetitionRegistrationStatus.DISQUALIFIED,
+            },
+          },
+        },
+      },
+      select: { id: true },
+    });
+
+    if (disqualifiedTeamMembership) {
+      throw new ForbiddenException(
+        'You belong to a disqualified team in this competition and cannot participate.',
+      );
     }
   }
 }
