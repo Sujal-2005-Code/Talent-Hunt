@@ -669,21 +669,28 @@ export class MediaService {
       throw new ForbiddenException('You do not have permission to delete this media asset.');
     }
 
-    const [portfolioReferenceCount, achievementReferenceCount, postReferenceCount] =
-      await Promise.all([
-        this.prisma.portfolioItem?.count({
-          where: { mediaAssetId: asset.id },
-        }) ?? 0,
-        this.prisma.achievement?.count({
-          where: { supportingMediaAssetId: asset.id },
-        }) ?? 0,
-        this.prisma.postMedia?.count({
-          where: {
-            mediaAssetId: asset.id,
-            post: { deletedAt: null },
-          },
-        }) ?? 0,
-      ]);
+    const [
+      portfolioReferenceCount,
+      achievementReferenceCount,
+      postReferenceCount,
+      competitionBannerReferenceCount,
+    ] = await Promise.all([
+      this.prisma.portfolioItem?.count({
+        where: { mediaAssetId: asset.id },
+      }) ?? 0,
+      this.prisma.achievement?.count({
+        where: { supportingMediaAssetId: asset.id },
+      }) ?? 0,
+      this.prisma.postMedia?.count({
+        where: {
+          mediaAssetId: asset.id,
+          post: { deletedAt: null },
+        },
+      }) ?? 0,
+      this.prisma.competition?.count({
+        where: { bannerMediaId: asset.id },
+      }) ?? 0,
+    ]);
 
     if (portfolioReferenceCount > 0) {
       throw new ConflictException(
@@ -700,6 +707,12 @@ export class MediaService {
     if (postReferenceCount > 0) {
       throw new ConflictException(
         'This media asset is currently attached to one or more active posts. Update or delete those posts before deleting the asset.',
+      );
+    }
+
+    if (competitionBannerReferenceCount > 0) {
+      throw new ConflictException(
+        'This media asset is currently used as a competition banner. Remove or replace that competition banner before deleting the asset.',
       );
     }
 
@@ -769,27 +782,37 @@ export class MediaService {
       return false;
     }
 
-    const [profileRefs, portfolioRefs, achievementRefs, postRefs] = await Promise.all([
-      this.prisma.userProfile?.count({
-        where: {
-          OR: [{ avatarAssetId: asset.id }, { coverAssetId: asset.id }],
-        },
-      }) ?? 0,
-      this.prisma.portfolioItem?.count({
-        where: { mediaAssetId: asset.id },
-      }) ?? 0,
-      this.prisma.achievement?.count({
-        where: { supportingMediaAssetId: asset.id },
-      }) ?? 0,
-      this.prisma.postMedia?.count({
-        where: {
-          mediaAssetId: asset.id,
-          post: { deletedAt: null },
-        },
-      }) ?? 0,
-    ]);
+    const [profileRefs, portfolioRefs, achievementRefs, postRefs, competitionBannerRefs] =
+      await Promise.all([
+        this.prisma.userProfile?.count({
+          where: {
+            OR: [{ avatarAssetId: asset.id }, { coverAssetId: asset.id }],
+          },
+        }) ?? 0,
+        this.prisma.portfolioItem?.count({
+          where: { mediaAssetId: asset.id },
+        }) ?? 0,
+        this.prisma.achievement?.count({
+          where: { supportingMediaAssetId: asset.id },
+        }) ?? 0,
+        this.prisma.postMedia?.count({
+          where: {
+            mediaAssetId: asset.id,
+            post: { deletedAt: null },
+          },
+        }) ?? 0,
+        this.prisma.competition?.count({
+          where: { bannerMediaId: asset.id },
+        }) ?? 0,
+      ]);
 
-    if (profileRefs > 0 || portfolioRefs > 0 || achievementRefs > 0 || postRefs > 0) {
+    if (
+      profileRefs > 0 ||
+      portfolioRefs > 0 ||
+      achievementRefs > 0 ||
+      postRefs > 0 ||
+      competitionBannerRefs > 0
+    ) {
       return false;
     }
 

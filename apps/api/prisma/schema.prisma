@@ -154,41 +154,60 @@ enum BadgeStatus {
   @@map("badge_status")
 }
 
+enum CompetitionParticipationMode {
+  INDIVIDUAL
+  TEAM
+  BOTH
+
+  @@map("competition_participation_mode")
+}
+
+enum CompetitionStatus {
+  DRAFT
+  PUBLISHED
+  COMPLETED
+  CANCELLED
+  ARCHIVED
+
+  @@map("competition_status")
+}
+
 model User {
-  id            String        @id @default(cuid())
-  fullName      String        @map("full_name") @db.VarChar(120)
-  email         String        @unique @db.VarChar(255)
-  passwordHash  String        @map("password_hash")
-  role          UserRole      @default(TALENT)
+  id              String        @id @default(cuid())
+  fullName        String        @map("full_name") @db.VarChar(120)
+  email           String        @unique @db.VarChar(255)
+  passwordHash    String        @map("password_hash")
+  role            UserRole      @default(TALENT)
   status          AccountStatus @default(PENDING_VERIFICATION)
   emailVerified   Boolean       @default(false) @map("email_verified")
   emailVerifiedAt DateTime?     @map("email_verified_at")
   createdAt       DateTime      @default(now()) @map("created_at")
-  updatedAt     DateTime      @updatedAt @map("updated_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
 
-  sessions          Session[]
-  authTokens        AuthToken[]
-  userRoles         UserRoleAssignment[] @relation("UserRoleTarget")
-  assignedRolesByMe UserRoleAssignment[] @relation("UserRoleAssigner")
-  roleAuditTargets  RoleAuditLog[]       @relation("RoleAuditTarget")
-  roleAuditActors   RoleAuditLog[]       @relation("RoleAuditActor")
-  userProfile       UserProfile?
-  talentProfile     TalentProfile?
-  recruiterProfile  RecruiterProfile?
-  mediaAssets               MediaAsset[]
-  portfolioItems            PortfolioItem[]
-  achievements              Achievement[]                  @relation("UserAchievements")
-  reviewedAchievements      Achievement[]                  @relation("AchievementReviewer")
-  achievementVerifications  AchievementVerificationAudit[] @relation("AchievementAuditActor")
-  earnedBadges              UserBadge[]                    @relation("UserEarnedBadges")
-  awardedBadges             UserBadge[]                    @relation("BadgeAwarder")
-  posts                     Post[]                         @relation("UserPosts")
-  postLikes                 PostLike[]
-  postBookmarks             PostBookmark[]
-  comments                  PostComment[]                  @relation("UserComments")
-  moderatedComments         PostComment[]                  @relation("CommentModerator")
-  following                 Follow[]                       @relation("UserFollowing")
-  followers                 Follow[]                       @relation("UserFollowers")
+  sessions                 Session[]
+  authTokens               AuthToken[]
+  userRoles                UserRoleAssignment[]           @relation("UserRoleTarget")
+  assignedRolesByMe        UserRoleAssignment[]           @relation("UserRoleAssigner")
+  roleAuditTargets         RoleAuditLog[]                 @relation("RoleAuditTarget")
+  roleAuditActors          RoleAuditLog[]                 @relation("RoleAuditActor")
+  userProfile              UserProfile?
+  talentProfile            TalentProfile?
+  recruiterProfile         RecruiterProfile?
+  mediaAssets              MediaAsset[]
+  portfolioItems           PortfolioItem[]
+  achievements             Achievement[]                  @relation("UserAchievements")
+  reviewedAchievements     Achievement[]                  @relation("AchievementReviewer")
+  achievementVerifications AchievementVerificationAudit[] @relation("AchievementAuditActor")
+  earnedBadges             UserBadge[]                    @relation("UserEarnedBadges")
+  awardedBadges            UserBadge[]                    @relation("BadgeAwarder")
+  posts                    Post[]                         @relation("UserPosts")
+  postLikes                PostLike[]
+  postBookmarks            PostBookmark[]
+  comments                 PostComment[]                  @relation("UserComments")
+  moderatedComments        PostComment[]                  @relation("CommentModerator")
+  following                Follow[]                       @relation("UserFollowing")
+  followers                Follow[]                       @relation("UserFollowers")
+  createdCompetitions      Competition[]                  @relation("CompetitionCreator")
 
   @@index([status])
   @@index([createdAt])
@@ -335,6 +354,7 @@ model TalentCategory {
   additionalLinked TalentProfileCategory[]
   portfolioItems   PortfolioItem[]
   posts            Post[]
+  competitions     Competition[]
 
   @@index([isActive, sortOrder])
   @@map("talent_categories")
@@ -349,8 +369,9 @@ model Skill {
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")
 
-  category      TalentCategory?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  category       TalentCategory?            @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   talentProfiles TalentProfileSkill[]
+  competitions   CompetitionEligibleSkill[]
 
   @@index([categoryId, isActive])
   @@map("skills")
@@ -478,10 +499,11 @@ model MediaAsset {
   updatedAt       DateTime              @updatedAt @map("updated_at")
   deletedAt       DateTime?             @map("deleted_at")
 
-  owner          User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  portfolioItems PortfolioItem[]
-  achievements   Achievement[]
-  postMedia      PostMedia[]
+  owner              User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  portfolioItems     PortfolioItem[]
+  achievements       Achievement[]
+  postMedia          PostMedia[]
+  competitionBanners Competition[]
 
   @@index([ownerId, status])
   @@index([ownerId, category, createdAt])
@@ -707,4 +729,56 @@ model Follow {
   @@index([followerId, createdAt, followingId])
   @@index([followingId, createdAt, followerId])
   @@map("follows")
+}
+
+model Competition {
+  id                String                       @id @default(cuid())
+  slug              String                       @unique @db.VarChar(120)
+  title             String                       @db.VarChar(160)
+  description       String                       @db.VarChar(4000)
+  rules             String                       @db.VarChar(8000)
+  categoryId        String?                      @map("category_id")
+  bannerMediaId     String?                      @map("banner_media_id")
+  participationMode CompetitionParticipationMode @default(INDIVIDUAL) @map("participation_mode")
+  minTeamSize       Int                          @default(1) @map("min_team_size")
+  maxTeamSize       Int                          @default(1) @map("max_team_size")
+  maxParticipants   Int?                         @map("max_participants")
+  registrationStart DateTime                     @map("registration_start")
+  registrationEnd   DateTime                     @map("registration_end")
+  competitionStart  DateTime                     @map("competition_start")
+  submissionEnd     DateTime                     @map("submission_end")
+  competitionEnd    DateTime                     @map("competition_end")
+  judgingStart      DateTime                     @map("judging_start")
+  judgingEnd        DateTime                     @map("judging_end")
+  status            CompetitionStatus            @default(DRAFT)
+  createdById       String                       @map("created_by_id")
+  publishedAt       DateTime?                    @map("published_at")
+  cancelledAt       DateTime?                    @map("cancelled_at")
+  archivedAt        DateTime?                    @map("archived_at")
+  createdAt         DateTime                     @default(now()) @map("created_at")
+  updatedAt         DateTime                     @updatedAt @map("updated_at")
+
+  category       TalentCategory?            @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  bannerMedia    MediaAsset?                @relation(fields: [bannerMediaId], references: [id], onDelete: Restrict)
+  createdBy      User                       @relation("CompetitionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  eligibleSkills CompetitionEligibleSkill[]
+
+  @@index([status, registrationStart])
+  @@index([categoryId, status])
+  @@index([bannerMediaId])
+  @@index([createdById, status])
+  @@map("competitions")
+}
+
+model CompetitionEligibleSkill {
+  competitionId String   @map("competition_id")
+  skillId       String   @map("skill_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  competition Competition @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  skill       Skill       @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@id([competitionId, skillId])
+  @@index([skillId])
+  @@map("competition_eligible_skills")
 }

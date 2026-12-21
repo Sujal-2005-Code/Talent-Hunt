@@ -4,6 +4,7 @@ import { ConfigModule } from '@nestjs/config';
 import { AuthModule } from './auth/auth.module';
 import { validateEnv } from './config/env';
 import { CommentsModule } from './comments/comments.module';
+import { CompetitionsModule } from './competitions/competitions.module';
 import { EngagementModule } from './engagement/engagement.module';
 import { FeedModule } from './feed/feed.module';
 import { FollowsModule } from './follows/follows.module';
@@ -39,6 +40,7 @@ import { RecognitionModule } from './recognition/recognition.module';
     EngagementModule,
     CommentsModule,
     FollowsModule,
+    CompetitionsModule,
   ],
 })
 export class AppModule {}
