@@ -26,6 +26,7 @@ import {
 import { CompetitionEligibilityService } from '../dist/competitions/competition-eligibility.service.js';
 import { CompetitionsSubmissionsController } from '../dist/competitions/competitions-submissions.controller.js';
 import { CompetitionsSubmissionsService } from '../dist/competitions/competitions-submissions.service.js';
+import { MediaService } from '../dist/media/media.service.js';
 import { CreateSubmissionDraftDto } from '../dist/competitions/dto/create-submission-draft.dto.js';
 import { UpdateSubmissionDraftDto } from '../dist/competitions/dto/update-submission-draft.dto.js';
 
@@ -269,7 +270,12 @@ test('Individual competition submission draft creation, retrieval, concurrency, 
 
   try {
     const eligibilityService = new CompetitionEligibilityService(prisma);
-    const service = new CompetitionsSubmissionsService(prisma, eligibilityService);
+    const mediaService = new MediaService(
+      prisma,
+      { get: () => undefined },
+      { deleteAsset: async () => {} },
+    );
+    const service = new CompetitionsSubmissionsService(prisma, eligibilityService, mediaService);
     const controller = new CompetitionsSubmissionsController(service);
 
     // Seed TALENT role

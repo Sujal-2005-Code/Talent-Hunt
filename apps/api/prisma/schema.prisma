@@ -249,6 +249,8 @@ enum CompetitionSubmissionStatus {
 enum CompetitionSubmissionAuditAction {
   DRAFT_CREATED
   DRAFT_UPDATED
+  MEDIA_ATTACHED
+  MEDIA_DETACHED
   SUBMITTED
   LOCKED
   REOPENED

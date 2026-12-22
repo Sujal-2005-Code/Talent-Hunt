@@ -11,17 +11,30 @@ import {
   CompetitionStatus,
   CompetitionSubmissionAuditAction,
   CompetitionSubmissionStatus,
-  type MediaCategory,
+  CompetitionTeamMemberRole,
+  CompetitionTeamMemberStatus,
+  CompetitionTeamStatus,
+  MediaCategory,
   type MediaResourceType,
   Prisma,
 } from '@prisma/client';
 import type { SessionAuthenticatedUser } from '../auth/session.service';
+import { MediaService } from '../media/media.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CompetitionEligibilityService } from './competition-eligibility.service';
+import type { AttachSubmissionMediaDto } from './dto/attach-submission-media.dto';
 import type { CreateSubmissionDraftDto } from './dto/create-submission-draft.dto';
 import type { UpdateSubmissionDraftDto } from './dto/update-submission-draft.dto';
 
 const SLUG_FORMAT_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ID_FORMAT_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+const MAX_SUBMISSION_MEDIA_ATTACHMENTS = 10;
+const ALLOWED_SUBMISSION_MEDIA_CATEGORIES = new Set<MediaCategory>([
+  MediaCategory.PORTFOLIO_PHOTO,
+  MediaCategory.PORTFOLIO_ARTWORK,
+  MediaCategory.GENERAL_TALENT,
+  MediaCategory.PORTFOLIO_VIDEO,
+]);
 
 export interface SubmissionMediaItemResponse {
   id: string;
@@ -66,6 +79,7 @@ export class CompetitionsSubmissionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly eligibilityService: CompetitionEligibilityService,
+    private readonly mediaService: MediaService,
   ) {}
 
   async createIndividualDraft(
@@ -443,6 +457,355 @@ export class CompetitionsSubmissionsService {
     return {
       submission: this.toSubmissionResponse(submission, this.mapSubmissionMedia(submission.media)),
     };
+  }
+
+  async attachSubmissionMedia(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    dto: AttachSubmissionMediaDto,
+    referenceDate: Date = new Date(),
+  ): Promise<{ submission: SubmissionDraftResponse }> {
+    const requestedIds = dto.items.map((item) => item.mediaAssetId);
+    if (new Set(requestedIds).size !== requestedIds.length) {
+      throw new BadRequestException(
+        'Duplicate media asset IDs are not allowed in the same request.',
+      );
+    }
+
+    try {
+      const submission = await this.prisma.$transaction(async (tx) => {
+        const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+          tx,
+          slug,
+        );
+
+        this.eligibilityService.assertWithinSubmissionWindow(competition, referenceDate);
+        await this.eligibilityService.assertUserEligibleForCompetition(
+          tx,
+          authUser.id,
+          competition.id,
+        );
+
+        const lockedSubmission = await this.lockEditableSubmissionForMedia(
+          tx,
+          competition.id,
+          authUser.id,
+          'ATTACH',
+        );
+
+        const existingMedia = await tx.competitionSubmissionMedia.findMany({
+          where: { submissionId: lockedSubmission.id },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          select: { id: true, mediaAssetId: true, sortOrder: true },
+        });
+
+        if (existingMedia.length + dto.items.length > MAX_SUBMISSION_MEDIA_ATTACHMENTS) {
+          throw new BadRequestException(
+            `A submission may include at most ${MAX_SUBMISSION_MEDIA_ATTACHMENTS} media attachments.`,
+          );
+        }
+
+        const existingAssetIds = new Set(existingMedia.map((item) => item.mediaAssetId));
+        if (dto.items.some((item) => existingAssetIds.has(item.mediaAssetId))) {
+          throw new ConflictException(
+            'One or more media assets are already attached to this submission.',
+          );
+        }
+
+        const itemsInLockOrder = [...dto.items].sort((a, b) =>
+          a.mediaAssetId < b.mediaAssetId ? -1 : a.mediaAssetId > b.mediaAssetId ? 1 : 0,
+        );
+
+        for (const item of itemsInLockOrder) {
+          const lockedAsset = await this.mediaService.lockReadyAssetForAttachment(
+            tx,
+            item.mediaAssetId,
+            [authUser.id],
+          );
+
+          if (!ALLOWED_SUBMISSION_MEDIA_CATEGORIES.has(lockedAsset.category)) {
+            throw new BadRequestException(
+              `Media category ${lockedAsset.category} cannot be attached to a competition submission.`,
+            );
+          }
+        }
+
+        const baseSortOrder = existingMedia.length;
+        const createdAttachmentIds: string[] = [];
+
+        for (const [i, item] of dto.items.entries()) {
+          const createdAttachment = await tx.competitionSubmissionMedia.create({
+            data: {
+              submissionId: lockedSubmission.id,
+              mediaAssetId: item.mediaAssetId,
+              sortOrder: baseSortOrder + i,
+              caption: item.caption ?? null,
+            },
+            select: { id: true },
+          });
+          createdAttachmentIds.push(createdAttachment.id);
+        }
+
+        await tx.competitionSubmissionAuditLog.create({
+          data: {
+            submissionId: lockedSubmission.id,
+            actorUserId: authUser.id,
+            action: CompetitionSubmissionAuditAction.MEDIA_ATTACHED,
+            previousStatus: CompetitionSubmissionStatus.DRAFT,
+            newStatus: CompetitionSubmissionStatus.DRAFT,
+            metadata: {
+              mediaAssetIds: requestedIds,
+              attachmentIds: createdAttachmentIds,
+            },
+          },
+        });
+
+        const updated = await this.findSubmissionProjection(tx, lockedSubmission.id);
+        return this.toSubmissionResponse(updated, this.mapSubmissionMedia(updated.media));
+      });
+
+      return { submission };
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException(
+          'One or more media assets are already attached to this submission.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  async detachSubmissionMedia(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    rawSubmissionMediaId: string,
+    referenceDate: Date = new Date(),
+  ): Promise<{ submission: SubmissionDraftResponse }> {
+    const submissionMediaId = rawSubmissionMediaId.trim();
+    if (!ID_FORMAT_REGEX.test(submissionMediaId)) {
+      throw new BadRequestException('Invalid submission media attachment ID.');
+    }
+
+    const submission = await this.prisma.$transaction(async (tx) => {
+      const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+        tx,
+        slug,
+      );
+
+      this.eligibilityService.assertWithinSubmissionWindow(competition, referenceDate);
+      await this.eligibilityService.assertUserEligibleForCompetition(
+        tx,
+        authUser.id,
+        competition.id,
+      );
+
+      const lockedSubmission = await this.lockEditableSubmissionForMedia(
+        tx,
+        competition.id,
+        authUser.id,
+        'DETACH',
+      );
+
+      const target = await tx.competitionSubmissionMedia.findFirst({
+        where: {
+          id: submissionMediaId,
+          submissionId: lockedSubmission.id,
+        },
+        select: {
+          id: true,
+          mediaAssetId: true,
+        },
+      });
+
+      if (!target) {
+        throw new NotFoundException('Submission media attachment not found.');
+      }
+
+      await tx.competitionSubmissionMedia.delete({
+        where: { id: target.id },
+      });
+
+      const remaining = await tx.competitionSubmissionMedia.findMany({
+        where: { submissionId: lockedSubmission.id },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+        select: { id: true, sortOrder: true },
+      });
+
+      for (const [i, entry] of remaining.entries()) {
+        if (entry.sortOrder !== i) {
+          await tx.competitionSubmissionMedia.update({
+            where: { id: entry.id },
+            data: { sortOrder: i },
+          });
+        }
+      }
+
+      await tx.competitionSubmissionAuditLog.create({
+        data: {
+          submissionId: lockedSubmission.id,
+          actorUserId: authUser.id,
+          action: CompetitionSubmissionAuditAction.MEDIA_DETACHED,
+          previousStatus: CompetitionSubmissionStatus.DRAFT,
+          newStatus: CompetitionSubmissionStatus.DRAFT,
+          metadata: {
+            submissionMediaId: target.id,
+            mediaAssetId: target.mediaAssetId,
+          },
+        },
+      });
+
+      const updated = await this.findSubmissionProjection(tx, lockedSubmission.id);
+      return this.toSubmissionResponse(updated, this.mapSubmissionMedia(updated.media));
+    });
+
+    return { submission };
+  }
+
+  private async lockEditableSubmissionForMedia(
+    tx: Prisma.TransactionClient,
+    competitionId: string,
+    userId: string,
+    mode: 'ATTACH' | 'DETACH',
+  ): Promise<{ id: string; status: CompetitionSubmissionStatus }> {
+    const acceptedMembership = await tx.competitionTeamMember.findFirst({
+      where: {
+        competitionId,
+        userId,
+        status: CompetitionTeamMemberStatus.ACCEPTED,
+      },
+      select: {
+        teamId: true,
+        role: true,
+      },
+    });
+
+    let registrationId: string;
+
+    if (acceptedMembership) {
+      const teams = await tx.$queryRaw<
+        { id: string; leaderId: string; status: CompetitionTeamStatus }[]
+      >`
+        SELECT id, leader_id AS "leaderId", status
+        FROM competition_teams
+        WHERE id = ${acceptedMembership.teamId}
+          AND competition_id = ${competitionId}
+        FOR UPDATE
+      `;
+
+      const team = teams[0];
+      if (!team) {
+        throw new NotFoundException('Competition team not found.');
+      }
+
+      if (
+        mode === 'DETACH' &&
+        (team.leaderId !== userId || acceptedMembership.role !== CompetitionTeamMemberRole.LEADER)
+      ) {
+        throw new ForbiddenException('Only the team leader can remove submission media.');
+      }
+
+      const teamRegs = await tx.$queryRaw<LockedIndividualRegistrationRow[]>`
+        SELECT id, status
+        FROM competition_registrations
+        WHERE competition_id = ${competitionId}
+          AND team_id = ${team.id}
+          AND registration_type = 'TEAM'::competition_registration_type
+        ORDER BY
+          CASE WHEN status = 'REGISTERED'::competition_registration_status THEN 0 ELSE 1 END,
+          created_at DESC
+        LIMIT 1
+        FOR UPDATE
+      `;
+
+      const teamReg = teamRegs[0];
+      if (!teamReg) {
+        throw new NotFoundException('Active team registration not found.');
+      }
+
+      if (teamReg.status === CompetitionRegistrationStatus.DISQUALIFIED) {
+        throw new ForbiddenException(
+          'Your team has been disqualified from this competition and cannot modify submission media.',
+        );
+      }
+
+      if (
+        team.status !== CompetitionTeamStatus.REGISTERED ||
+        teamReg.status !== CompetitionRegistrationStatus.REGISTERED
+      ) {
+        throw new ConflictException(
+          'Only an active REGISTERED team participation can modify submission media.',
+        );
+      }
+
+      registrationId = teamReg.id;
+    } else {
+      const indReg = await this.lockIndividualRegistrationForUpdate(tx, competitionId, userId);
+      registrationId = indReg.id;
+    }
+
+    const lockedSubmissions = await tx.$queryRaw<
+      { id: string; status: CompetitionSubmissionStatus }[]
+    >`
+      SELECT id, status
+      FROM competition_submissions
+      WHERE registration_id = ${registrationId}
+        AND competition_id = ${competitionId}
+      FOR UPDATE
+    `;
+
+    const submission = lockedSubmissions[0];
+    if (!submission) {
+      throw new NotFoundException('Submission draft not found.');
+    }
+
+    if (submission.status !== CompetitionSubmissionStatus.DRAFT) {
+      throw new ConflictException('Media can only be modified on DRAFT submissions.');
+    }
+
+    return submission;
+  }
+
+  private async findSubmissionProjection(tx: Prisma.TransactionClient, submissionId: string) {
+    return tx.competitionSubmission.findUniqueOrThrow({
+      where: { id: submissionId },
+      select: {
+        id: true,
+        competitionId: true,
+        registrationId: true,
+        status: true,
+        title: true,
+        summary: true,
+        description: true,
+        externalLinks: true,
+        currentVersion: true,
+        reopenUntil: true,
+        submittedAt: true,
+        lockedAt: true,
+        createdAt: true,
+        updatedAt: true,
+        media: {
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          select: {
+            id: true,
+            mediaAssetId: true,
+            sortOrder: true,
+            caption: true,
+            mediaAsset: {
+              select: {
+                resourceType: true,
+                category: true,
+                secureUrl: true,
+                thumbnailUrl: true,
+                mimeType: true,
+                width: true,
+                height: true,
+                durationSec: true,
+              },
+            },
+          },
+        },
+      },
+    });
   }
 
   private toSubmissionResponse(

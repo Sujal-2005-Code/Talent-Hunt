@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { MediaModule } from '../media/media.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { RbacCoreModule } from '../rbac/rbac.module';
 import { CompetitionEligibilityService } from './competition-eligibility.service';
@@ -15,7 +16,7 @@ import { CompetitionsTeamsController } from './competitions-teams.controller';
 import { CompetitionsTeamsService } from './competitions-teams.service';
 
 @Module({
-  imports: [PrismaModule, AuthModule, RbacCoreModule],
+  imports: [PrismaModule, AuthModule, RbacCoreModule, MediaModule],
   controllers: [
     CompetitionsAdminController,
     CompetitionsRegistrationController,

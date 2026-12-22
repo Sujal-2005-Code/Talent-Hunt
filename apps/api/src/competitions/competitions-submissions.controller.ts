@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpCode,
@@ -21,6 +22,7 @@ import {
   CompetitionsSubmissionsService,
   type SubmissionDraftResponse,
 } from './competitions-submissions.service';
+import { AttachSubmissionMediaDto } from './dto/attach-submission-media.dto';
 import { CreateSubmissionDraftDto } from './dto/create-submission-draft.dto';
 import { UpdateSubmissionDraftDto } from './dto/update-submission-draft.dto';
 
@@ -52,6 +54,30 @@ export class CompetitionsSubmissionsController {
     @Body() dto: UpdateSubmissionDraftDto,
   ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
     const data = await this.submissionsService.updateIndividualDraft(user, slug, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Post('media')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.CREATED)
+  async attachSubmissionMedia(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Body() dto: AttachSubmissionMediaDto,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    const data = await this.submissionsService.attachSubmissionMedia(user, slug, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Delete('media/:submissionMediaId')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async detachSubmissionMedia(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Param('submissionMediaId') submissionMediaId: string,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    const data = await this.submissionsService.detachSubmissionMedia(user, slug, submissionMediaId);
     return createSuccessResponse(data);
   }
 
