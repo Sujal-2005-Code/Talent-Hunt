@@ -82,7 +82,7 @@ export class CompetitionsSubmissionsService {
     private readonly mediaService: MediaService,
   ) {}
 
-  async createIndividualDraft(
+  async createDraft(
     authUser: SessionAuthenticatedUser,
     slug: string,
     dto: CreateSubmissionDraftDto,
@@ -104,14 +104,15 @@ export class CompetitionsSubmissionsService {
           competition.id,
         );
 
-        const registration = await this.lockIndividualRegistrationForUpdate(
+        const { registrationId, teamId } = await this.lockParticipantRegistrationForUpdate(
           tx,
           competition.id,
           authUser.id,
+          'CREATE_DRAFT',
         );
 
         const existingSubmission = await tx.competitionSubmission.findUnique({
-          where: { registrationId: registration.id },
+          where: { registrationId },
           select: { id: true },
         });
 
@@ -122,7 +123,7 @@ export class CompetitionsSubmissionsService {
         const created = await tx.competitionSubmission.create({
           data: {
             competitionId: competition.id,
-            registrationId: registration.id,
+            registrationId,
             createdById: authUser.id,
             status: CompetitionSubmissionStatus.DRAFT,
             title: dto.title,
@@ -156,6 +157,9 @@ export class CompetitionsSubmissionsService {
             action: CompetitionSubmissionAuditAction.DRAFT_CREATED,
             previousStatus: null,
             newStatus: CompetitionSubmissionStatus.DRAFT,
+            metadata: teamId
+              ? { participationType: 'TEAM', teamId }
+              : { participationType: 'INDIVIDUAL' },
           },
         });
 
@@ -171,7 +175,16 @@ export class CompetitionsSubmissionsService {
     }
   }
 
-  async updateIndividualDraft(
+  async createIndividualDraft(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    dto: CreateSubmissionDraftDto,
+    referenceDate: Date = new Date(),
+  ): Promise<{ submission: SubmissionDraftResponse }> {
+    return this.createDraft(authUser, slug, dto, referenceDate);
+  }
+
+  async updateDraft(
     authUser: SessionAuthenticatedUser,
     slug: string,
     dto: UpdateSubmissionDraftDto,
@@ -217,10 +230,11 @@ export class CompetitionsSubmissionsService {
         competition.id,
       );
 
-      const registration = await this.lockIndividualRegistrationForUpdate(
+      const { registrationId, teamId } = await this.lockParticipantRegistrationForUpdate(
         tx,
         competition.id,
         authUser.id,
+        'UPDATE_DRAFT',
       );
 
       const lockedSubmissions = await tx.$queryRaw<
@@ -228,7 +242,7 @@ export class CompetitionsSubmissionsService {
       >`
         SELECT id, status
         FROM competition_submissions
-        WHERE registration_id = ${registration.id}
+        WHERE registration_id = ${registrationId}
           AND competition_id = ${competition.id}
         FOR UPDATE
       `;
@@ -291,7 +305,9 @@ export class CompetitionsSubmissionsService {
           action: CompetitionSubmissionAuditAction.DRAFT_UPDATED,
           previousStatus: CompetitionSubmissionStatus.DRAFT,
           newStatus: CompetitionSubmissionStatus.DRAFT,
-          metadata: { updatedFields },
+          metadata: teamId
+            ? { updatedFields, participationType: 'TEAM', teamId }
+            : { updatedFields },
         },
       });
 
@@ -299,6 +315,15 @@ export class CompetitionsSubmissionsService {
     });
 
     return { submission };
+  }
+
+  async updateIndividualDraft(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    dto: UpdateSubmissionDraftDto,
+    referenceDate: Date = new Date(),
+  ): Promise<{ submission: SubmissionDraftResponse }> {
+    return this.updateDraft(authUser, slug, dto, referenceDate);
   }
 
   private async lockIndividualRegistrationForUpdate(
@@ -373,7 +398,7 @@ export class CompetitionsSubmissionsService {
     }));
   }
 
-  async getIndividualSubmission(
+  async getSubmission(
     authUser: SessionAuthenticatedUser,
     rawSlug: string,
   ): Promise<{ submission: SubmissionDraftResponse }> {
@@ -395,15 +420,39 @@ export class CompetitionsSubmissionsService {
       throw new NotFoundException('Competition not found.');
     }
 
-    const registration = await this.prisma.competitionRegistration.findFirst({
+    const acceptedTeamMember = await this.prisma.competitionTeamMember.findFirst({
       where: {
         competitionId: competition.id,
         userId: authUser.id,
-        registrationType: CompetitionRegistrationType.INDIVIDUAL,
-        status: CompetitionRegistrationStatus.REGISTERED,
+        status: CompetitionTeamMemberStatus.ACCEPTED,
+        team: {
+          status: CompetitionTeamStatus.REGISTERED,
+        },
       },
-      select: { id: true },
+      select: {
+        teamId: true,
+      },
     });
+
+    const registration = acceptedTeamMember
+      ? await this.prisma.competitionRegistration.findFirst({
+          where: {
+            competitionId: competition.id,
+            teamId: acceptedTeamMember.teamId,
+            registrationType: CompetitionRegistrationType.TEAM,
+            status: CompetitionRegistrationStatus.REGISTERED,
+          },
+          select: { id: true },
+        })
+      : await this.prisma.competitionRegistration.findFirst({
+          where: {
+            competitionId: competition.id,
+            userId: authUser.id,
+            registrationType: CompetitionRegistrationType.INDIVIDUAL,
+            status: CompetitionRegistrationStatus.REGISTERED,
+          },
+          select: { id: true },
+        });
 
     if (!registration) {
       throw new NotFoundException('Submission not found.');
@@ -457,6 +506,13 @@ export class CompetitionsSubmissionsService {
     return {
       submission: this.toSubmissionResponse(submission, this.mapSubmissionMedia(submission.media)),
     };
+  }
+
+  async getIndividualSubmission(
+    authUser: SessionAuthenticatedUser,
+    rawSlug: string,
+  ): Promise<{ submission: SubmissionDraftResponse }> {
+    return this.getSubmission(authUser, rawSlug);
   }
 
   async attachSubmissionMedia(
@@ -667,6 +723,41 @@ export class CompetitionsSubmissionsService {
     userId: string,
     mode: 'ATTACH' | 'DETACH',
   ): Promise<{ id: string; status: CompetitionSubmissionStatus }> {
+    const { registrationId } = await this.lockParticipantRegistrationForUpdate(
+      tx,
+      competitionId,
+      userId,
+      mode === 'ATTACH' ? 'ATTACH_MEDIA' : 'DETACH_MEDIA',
+    );
+
+    const lockedSubmissions = await tx.$queryRaw<
+      { id: string; status: CompetitionSubmissionStatus }[]
+    >`
+      SELECT id, status
+      FROM competition_submissions
+      WHERE registration_id = ${registrationId}
+        AND competition_id = ${competitionId}
+      FOR UPDATE
+    `;
+
+    const submission = lockedSubmissions[0];
+    if (!submission) {
+      throw new NotFoundException('Submission draft not found.');
+    }
+
+    if (submission.status !== CompetitionSubmissionStatus.DRAFT) {
+      throw new ConflictException('Media can only be modified on DRAFT submissions.');
+    }
+
+    return submission;
+  }
+
+  private async lockParticipantRegistrationForUpdate(
+    tx: Prisma.TransactionClient,
+    competitionId: string,
+    userId: string,
+    action: 'CREATE_DRAFT' | 'UPDATE_DRAFT' | 'ATTACH_MEDIA' | 'DETACH_MEDIA',
+  ): Promise<{ registrationId: string; teamId: string | null }> {
     const acceptedMembership = await tx.competitionTeamMember.findFirst({
       where: {
         competitionId,
@@ -678,8 +769,6 @@ export class CompetitionsSubmissionsService {
         role: true,
       },
     });
-
-    let registrationId: string;
 
     if (acceptedMembership) {
       const teams = await tx.$queryRaw<
@@ -698,10 +787,15 @@ export class CompetitionsSubmissionsService {
       }
 
       if (
-        mode === 'DETACH' &&
+        (action === 'CREATE_DRAFT' || action === 'UPDATE_DRAFT' || action === 'DETACH_MEDIA') &&
         (team.leaderId !== userId || acceptedMembership.role !== CompetitionTeamMemberRole.LEADER)
       ) {
-        throw new ForbiddenException('Only the team leader can remove submission media.');
+        const messageByAction = {
+          CREATE_DRAFT: 'Only the team leader can create a team submission draft.',
+          UPDATE_DRAFT: 'Only the team leader can update team submission content.',
+          DETACH_MEDIA: 'Only the team leader can remove submission media.',
+        };
+        throw new ForbiddenException(messageByAction[action]);
       }
 
       const teamRegs = await tx.$queryRaw<LockedIndividualRegistrationRow[]>`
@@ -724,7 +818,7 @@ export class CompetitionsSubmissionsService {
 
       if (teamReg.status === CompetitionRegistrationStatus.DISQUALIFIED) {
         throw new ForbiddenException(
-          'Your team has been disqualified from this competition and cannot modify submission media.',
+          'Your team has been disqualified from this competition and cannot manage submissions.',
         );
       }
 
@@ -733,36 +827,15 @@ export class CompetitionsSubmissionsService {
         teamReg.status !== CompetitionRegistrationStatus.REGISTERED
       ) {
         throw new ConflictException(
-          'Only an active REGISTERED team participation can modify submission media.',
+          'Only an active REGISTERED team participation can manage submission drafts.',
         );
       }
 
-      registrationId = teamReg.id;
-    } else {
-      const indReg = await this.lockIndividualRegistrationForUpdate(tx, competitionId, userId);
-      registrationId = indReg.id;
+      return { registrationId: teamReg.id, teamId: team.id };
     }
 
-    const lockedSubmissions = await tx.$queryRaw<
-      { id: string; status: CompetitionSubmissionStatus }[]
-    >`
-      SELECT id, status
-      FROM competition_submissions
-      WHERE registration_id = ${registrationId}
-        AND competition_id = ${competitionId}
-      FOR UPDATE
-    `;
-
-    const submission = lockedSubmissions[0];
-    if (!submission) {
-      throw new NotFoundException('Submission draft not found.');
-    }
-
-    if (submission.status !== CompetitionSubmissionStatus.DRAFT) {
-      throw new ConflictException('Media can only be modified on DRAFT submissions.');
-    }
-
-    return submission;
+    const indReg = await this.lockIndividualRegistrationForUpdate(tx, competitionId, userId);
+    return { registrationId: indReg.id, teamId: null };
   }
 
   private async findSubmissionProjection(tx: Prisma.TransactionClient, submissionId: string) {

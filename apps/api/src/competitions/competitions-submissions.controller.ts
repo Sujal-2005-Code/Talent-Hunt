@@ -36,25 +36,41 @@ export class CompetitionsSubmissionsController {
   @Post('draft')
   @UseGuards(OriginCsrfGuard)
   @HttpCode(HttpStatus.CREATED)
-  async createIndividualDraft(
+  async createDraft(
     @CurrentUser() user: SessionAuthenticatedUser,
     @Param('slug') slug: string,
     @Body() dto: CreateSubmissionDraftDto,
   ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
-    const data = await this.submissionsService.createIndividualDraft(user, slug, dto);
+    const data = await this.submissionsService.createDraft(user, slug, dto);
     return createSuccessResponse(data);
+  }
+
+  async createIndividualDraft(
+    user: SessionAuthenticatedUser,
+    slug: string,
+    dto: CreateSubmissionDraftDto,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    return this.createDraft(user, slug, dto);
   }
 
   @Patch('draft')
   @UseGuards(OriginCsrfGuard)
   @HttpCode(HttpStatus.OK)
-  async updateIndividualDraft(
+  async updateDraft(
     @CurrentUser() user: SessionAuthenticatedUser,
     @Param('slug') slug: string,
     @Body() dto: UpdateSubmissionDraftDto,
   ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
-    const data = await this.submissionsService.updateIndividualDraft(user, slug, dto);
+    const data = await this.submissionsService.updateDraft(user, slug, dto);
     return createSuccessResponse(data);
+  }
+
+  async updateIndividualDraft(
+    user: SessionAuthenticatedUser,
+    slug: string,
+    dto: UpdateSubmissionDraftDto,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    return this.updateDraft(user, slug, dto);
   }
 
   @Post('media')
@@ -83,11 +99,18 @@ export class CompetitionsSubmissionsController {
 
   @Get()
   @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
-  async getIndividualSubmission(
+  async getSubmission(
     @CurrentUser() user: SessionAuthenticatedUser,
     @Param('slug') slug: string,
   ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
-    const data = await this.submissionsService.getIndividualSubmission(user, slug);
+    const data = await this.submissionsService.getSubmission(user, slug);
     return createSuccessResponse(data);
+  }
+
+  async getIndividualSubmission(
+    user: SessionAuthenticatedUser,
+    slug: string,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    return this.getSubmission(user, slug);
   }
 }
