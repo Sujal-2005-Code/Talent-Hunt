@@ -51,6 +51,37 @@ export interface SubmissionMediaItemResponse {
   durationSec: number | null;
 }
 
+export interface SubmissionVersionMediaSnapshotItem {
+  submissionMediaId: string;
+  mediaAssetId: string;
+  ownerId: string;
+  sortOrder: number;
+  caption: string | null;
+  resourceType: MediaResourceType;
+  category: MediaCategory;
+  mimeType: string;
+  format: string | null;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+  secureUrl: string | null;
+  thumbnailUrl: string | null;
+}
+
+export interface SubmissionVersionResponse {
+  id: string;
+  submissionId: string;
+  versionNumber: number;
+  submittedByUserId: string | null;
+  title: string;
+  summary: string;
+  description: string | null;
+  externalLinks: string[];
+  mediaSnapshot: SubmissionVersionMediaSnapshotItem[];
+  submittedAt: string;
+}
+
 export interface SubmissionDraftResponse {
   id: string;
   competitionId: string;
@@ -631,6 +662,353 @@ export class CompetitionsSubmissionsService {
     }
   }
 
+  async submitDraft(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    referenceDate: Date = new Date(),
+  ): Promise<{
+    submission: SubmissionDraftResponse;
+    version: SubmissionVersionResponse;
+  }> {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+          tx,
+          slug,
+        );
+
+        this.eligibilityService.assertWithinSubmissionWindow(competition, referenceDate);
+        await this.eligibilityService.assertUserEligibleForCompetition(
+          tx,
+          authUser.id,
+          competition.id,
+        );
+
+        const { registrationId, teamId } = await this.lockParticipantRegistrationForUpdate(
+          tx,
+          competition.id,
+          authUser.id,
+          'SUBMIT',
+        );
+
+        const lockedSubmissions = await tx.$queryRaw<
+          {
+            id: string;
+            status: CompetitionSubmissionStatus;
+            title: string;
+            summary: string;
+            description: string | null;
+            externalLinks: Prisma.JsonValue;
+            currentVersion: number;
+          }[]
+        >`
+          SELECT
+            id,
+            status,
+            title,
+            summary,
+            description,
+            external_links AS "externalLinks",
+            current_version AS "currentVersion"
+          FROM competition_submissions
+          WHERE registration_id = ${registrationId}
+            AND competition_id = ${competition.id}
+          FOR UPDATE
+        `;
+
+        const lockedSubmission = lockedSubmissions[0];
+        if (!lockedSubmission) {
+          throw new NotFoundException('Submission draft not found.');
+        }
+
+        if (lockedSubmission.status !== CompetitionSubmissionStatus.DRAFT) {
+          throw new ConflictException(
+            'Only DRAFT submissions can be finalized; this submission has already been finalized or locked.',
+          );
+        }
+
+        const validatedLinks =
+          this.validateStoredSubmissionContentForFinalization(lockedSubmission);
+
+        const attachedMedia = await tx.competitionSubmissionMedia.findMany({
+          where: { submissionId: lockedSubmission.id },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          select: {
+            id: true,
+            mediaAssetId: true,
+            sortOrder: true,
+            caption: true,
+          },
+        });
+
+        if (attachedMedia.length > MAX_SUBMISSION_MEDIA_ATTACHMENTS) {
+          throw new BadRequestException(
+            `A submission may include at most ${MAX_SUBMISSION_MEDIA_ATTACHMENTS} media attachments.`,
+          );
+        }
+
+        let allowedOwnerIds: string[];
+        if (teamId) {
+          const acceptedMembers = await tx.competitionTeamMember.findMany({
+            where: {
+              teamId,
+              competitionId: competition.id,
+              status: CompetitionTeamMemberStatus.ACCEPTED,
+            },
+            select: { userId: true },
+          });
+          allowedOwnerIds = acceptedMembers.map((member) => member.userId);
+        } else {
+          allowedOwnerIds = [authUser.id];
+        }
+
+        const mediaInLockOrder = [...attachedMedia].sort((a, b) =>
+          a.mediaAssetId < b.mediaAssetId ? -1 : a.mediaAssetId > b.mediaAssetId ? 1 : 0,
+        );
+
+        const assetDetailsById = new Map<
+          string,
+          {
+            id: string;
+            ownerId: string;
+            resourceType: MediaResourceType;
+            category: MediaCategory;
+            mimeType: string;
+            format: string | null;
+            sizeBytes: number;
+            width: number | null;
+            height: number | null;
+            durationSec: number | null;
+            secureUrl: string | null;
+            thumbnailUrl: string | null;
+          }
+        >();
+
+        for (const item of mediaInLockOrder) {
+          const lockedAsset = await this.mediaService.lockReadyAssetForAttachment(
+            tx,
+            item.mediaAssetId,
+            allowedOwnerIds,
+          );
+
+          if (!ALLOWED_SUBMISSION_MEDIA_CATEGORIES.has(lockedAsset.category)) {
+            throw new BadRequestException(
+              `Media category ${lockedAsset.category} cannot be finalized in a competition submission.`,
+            );
+          }
+
+          const assetMetadata = await tx.mediaAsset.findUniqueOrThrow({
+            where: { id: lockedAsset.id },
+            select: {
+              id: true,
+              ownerId: true,
+              resourceType: true,
+              category: true,
+              mimeType: true,
+              format: true,
+              sizeBytes: true,
+              width: true,
+              height: true,
+              durationSec: true,
+              secureUrl: true,
+              thumbnailUrl: true,
+            },
+          });
+
+          assetDetailsById.set(lockedAsset.id, assetMetadata);
+        }
+
+        const mediaSnapshot: SubmissionVersionMediaSnapshotItem[] = attachedMedia.map((item) => {
+          const asset = assetDetailsById.get(item.mediaAssetId);
+          if (!asset) {
+            throw new BadRequestException('Attached media asset metadata could not be resolved.');
+          }
+          return {
+            submissionMediaId: item.id,
+            mediaAssetId: item.mediaAssetId,
+            ownerId: asset.ownerId,
+            sortOrder: item.sortOrder,
+            caption: item.caption,
+            resourceType: asset.resourceType,
+            category: asset.category,
+            mimeType: asset.mimeType,
+            format: asset.format,
+            sizeBytes: asset.sizeBytes,
+            width: asset.width,
+            height: asset.height,
+            durationSec: asset.durationSec,
+            secureUrl: asset.secureUrl,
+            thumbnailUrl: asset.thumbnailUrl,
+          };
+        });
+
+        const nextVersion = lockedSubmission.currentVersion + 1;
+
+        const createdVersion = await tx.competitionSubmissionVersion.create({
+          data: {
+            submissionId: lockedSubmission.id,
+            versionNumber: nextVersion,
+            submittedByUserId: authUser.id,
+            title: lockedSubmission.title,
+            summary: lockedSubmission.summary,
+            description: lockedSubmission.description,
+            externalLinksJson: validatedLinks,
+            mediaSnapshotJson: mediaSnapshot as unknown as Prisma.InputJsonValue,
+            submittedAt: referenceDate,
+          },
+          select: {
+            id: true,
+            submissionId: true,
+            versionNumber: true,
+            submittedByUserId: true,
+            title: true,
+            summary: true,
+            description: true,
+            externalLinksJson: true,
+            mediaSnapshotJson: true,
+            submittedAt: true,
+          },
+        });
+
+        if (attachedMedia.length > 0) {
+          await tx.competitionSubmissionVersionMedia.createMany({
+            data: attachedMedia.map((item) => ({
+              versionId: createdVersion.id,
+              mediaAssetId: item.mediaAssetId,
+              sortOrder: item.sortOrder,
+            })),
+          });
+        }
+
+        await tx.competitionSubmission.update({
+          where: { id: lockedSubmission.id },
+          data: {
+            status: CompetitionSubmissionStatus.SUBMITTED,
+            currentVersion: nextVersion,
+            submittedById: authUser.id,
+            submittedAt: referenceDate,
+          },
+        });
+
+        await tx.competitionSubmissionAuditLog.create({
+          data: {
+            submissionId: lockedSubmission.id,
+            actorUserId: authUser.id,
+            action: CompetitionSubmissionAuditAction.SUBMITTED,
+            previousStatus: CompetitionSubmissionStatus.DRAFT,
+            newStatus: CompetitionSubmissionStatus.SUBMITTED,
+            metadata: teamId
+              ? {
+                  versionId: createdVersion.id,
+                  versionNumber: nextVersion,
+                  mediaCount: attachedMedia.length,
+                  participationType: 'TEAM',
+                  teamId,
+                }
+              : {
+                  versionId: createdVersion.id,
+                  versionNumber: nextVersion,
+                  mediaCount: attachedMedia.length,
+                  participationType: 'INDIVIDUAL',
+                },
+          },
+        });
+
+        const updatedSubmission = await this.findSubmissionProjection(tx, lockedSubmission.id);
+        return {
+          submission: this.toSubmissionResponse(
+            updatedSubmission,
+            this.mapSubmissionMedia(updatedSubmission.media),
+          ),
+          version: this.toVersionResponse(createdVersion, mediaSnapshot, validatedLinks),
+        };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('Submission has already been finalized.');
+      }
+      throw error;
+    }
+  }
+
+  private validateStoredSubmissionContentForFinalization(submission: {
+    title: string;
+    summary: string;
+    description: string | null;
+    externalLinks: Prisma.JsonValue;
+  }): string[] {
+    const trimmedTitle = submission.title.trim();
+    if (trimmedTitle.length < 1 || trimmedTitle.length > 160) {
+      throw new BadRequestException('Submission title must be between 1 and 160 characters.');
+    }
+
+    const trimmedSummary = submission.summary.trim();
+    if (trimmedSummary.length < 1 || trimmedSummary.length > 500) {
+      throw new BadRequestException('Submission summary must be between 1 and 500 characters.');
+    }
+
+    if (submission.description !== null && submission.description.length > 8000) {
+      throw new BadRequestException('Submission description must not exceed 8000 characters.');
+    }
+
+    if (!Array.isArray(submission.externalLinks)) {
+      throw new BadRequestException('Submission externalLinks must be an array.');
+    }
+
+    if (submission.externalLinks.length > 5) {
+      throw new BadRequestException('A submission may include at most 5 external links.');
+    }
+
+    const validatedLinks: string[] = [];
+    for (const entry of submission.externalLinks) {
+      if (typeof entry !== 'string' || entry.length === 0 || entry.length > 500) {
+        throw new BadRequestException(
+          'Each external link must be a valid URL up to 500 characters.',
+        );
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(entry);
+      } catch {
+        throw new BadRequestException('Each external link must be a valid HTTPS URL.');
+      }
+      if (parsed.protocol !== 'https:' || !parsed.hostname) {
+        throw new BadRequestException('Each external link must use HTTPS.');
+      }
+      validatedLinks.push(entry);
+    }
+
+    return validatedLinks;
+  }
+
+  private toVersionResponse(
+    version: {
+      id: string;
+      submissionId: string;
+      versionNumber: number;
+      submittedByUserId: string | null;
+      title: string;
+      summary: string;
+      description: string | null;
+      submittedAt: Date;
+    },
+    mediaSnapshot: SubmissionVersionMediaSnapshotItem[],
+    externalLinks: string[],
+  ): SubmissionVersionResponse {
+    return {
+      id: version.id,
+      submissionId: version.submissionId,
+      versionNumber: version.versionNumber,
+      submittedByUserId: version.submittedByUserId,
+      title: version.title,
+      summary: version.summary,
+      description: version.description,
+      externalLinks,
+      mediaSnapshot,
+      submittedAt: version.submittedAt.toISOString(),
+    };
+  }
+
   async detachSubmissionMedia(
     authUser: SessionAuthenticatedUser,
     slug: string,
@@ -756,7 +1134,7 @@ export class CompetitionsSubmissionsService {
     tx: Prisma.TransactionClient,
     competitionId: string,
     userId: string,
-    action: 'CREATE_DRAFT' | 'UPDATE_DRAFT' | 'ATTACH_MEDIA' | 'DETACH_MEDIA',
+    action: 'CREATE_DRAFT' | 'UPDATE_DRAFT' | 'ATTACH_MEDIA' | 'DETACH_MEDIA' | 'SUBMIT',
   ): Promise<{ registrationId: string; teamId: string | null }> {
     const acceptedMembership = await tx.competitionTeamMember.findFirst({
       where: {
@@ -787,13 +1165,17 @@ export class CompetitionsSubmissionsService {
       }
 
       if (
-        (action === 'CREATE_DRAFT' || action === 'UPDATE_DRAFT' || action === 'DETACH_MEDIA') &&
+        (action === 'CREATE_DRAFT' ||
+          action === 'UPDATE_DRAFT' ||
+          action === 'DETACH_MEDIA' ||
+          action === 'SUBMIT') &&
         (team.leaderId !== userId || acceptedMembership.role !== CompetitionTeamMemberRole.LEADER)
       ) {
         const messageByAction = {
           CREATE_DRAFT: 'Only the team leader can create a team submission draft.',
           UPDATE_DRAFT: 'Only the team leader can update team submission content.',
           DETACH_MEDIA: 'Only the team leader can remove submission media.',
+          SUBMIT: 'Only the team leader can finalize and submit the team submission.',
         };
         throw new ForbiddenException(messageByAction[action]);
       }

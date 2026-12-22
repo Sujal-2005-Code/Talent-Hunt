@@ -36,6 +36,7 @@ test('MediaService.deleteAsset and deleteUnreferencedAssetById protect competiti
     userProfile: { count: async () => 0 },
     competition: { count: async () => 1 },
     competitionSubmissionMedia: { count: async () => 0 },
+    competitionSubmissionVersionMedia: { count: async () => 0 },
     $queryRaw: async () => [],
     $transaction: async (fn) => fn(mockPrisma),
   };

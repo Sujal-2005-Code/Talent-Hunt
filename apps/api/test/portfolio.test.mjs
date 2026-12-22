@@ -323,6 +323,7 @@ function createPortfolioMemoryHarness() {
       },
     },
     competitionSubmissionMedia: { count: async () => 0 },
+    competitionSubmissionVersionMedia: { count: async () => 0 },
     $queryRaw: async () => [],
     $transaction: async (callbackOrQueries) => {
       if (Array.isArray(callbackOrQueries)) {

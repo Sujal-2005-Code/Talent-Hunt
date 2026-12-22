@@ -363,6 +363,7 @@ function createPostsMemoryHarness() {
       },
     },
     competitionSubmissionMedia: { count: async () => 0 },
+    competitionSubmissionVersionMedia: { count: async () => 0 },
     $queryRaw: async () => [],
     $transaction: async (cb) => cb(prisma),
   };

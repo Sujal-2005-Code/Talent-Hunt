@@ -162,6 +162,7 @@ function createMediaMemoryPrisma() {
       },
     },
     competitionSubmissionMedia: { count: async () => 0 },
+    competitionSubmissionVersionMedia: { count: async () => 0 },
     $queryRaw: async () => [],
     $transaction: async (fn) => fn(prisma),
   };

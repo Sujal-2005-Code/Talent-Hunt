@@ -21,6 +21,7 @@ import { RbacGuard } from '../rbac/rbac.guard';
 import {
   CompetitionsSubmissionsService,
   type SubmissionDraftResponse,
+  type SubmissionVersionResponse,
 } from './competitions-submissions.service';
 import { AttachSubmissionMediaDto } from './dto/attach-submission-media.dto';
 import { CreateSubmissionDraftDto } from './dto/create-submission-draft.dto';
@@ -94,6 +95,22 @@ export class CompetitionsSubmissionsController {
     @Param('submissionMediaId') submissionMediaId: string,
   ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
     const data = await this.submissionsService.detachSubmissionMedia(user, slug, submissionMediaId);
+    return createSuccessResponse(data);
+  }
+
+  @Post('submit')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async submitDraft(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+  ): Promise<
+    ApiSuccessResponse<{
+      submission: SubmissionDraftResponse;
+      version: SubmissionVersionResponse;
+    }>
+  > {
+    const data = await this.submissionsService.submitDraft(user, slug);
     return createSuccessResponse(data);
   }
 

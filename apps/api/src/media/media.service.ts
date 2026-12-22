@@ -684,6 +684,7 @@ export class MediaService {
         postReferenceCount,
         competitionBannerReferenceCount,
         competitionSubmissionReferenceCount,
+        competitionSubmissionVersionReferenceCount,
       ] = await Promise.all([
         tx.portfolioItem?.count({
           where: { mediaAssetId: asset.id },
@@ -701,6 +702,9 @@ export class MediaService {
           where: { bannerMediaId: asset.id },
         }) ?? 0,
         tx.competitionSubmissionMedia.count({
+          where: { mediaAssetId: asset.id },
+        }),
+        tx.competitionSubmissionVersionMedia.count({
           where: { mediaAssetId: asset.id },
         }),
       ]);
@@ -732,6 +736,12 @@ export class MediaService {
       if (competitionSubmissionReferenceCount > 0) {
         throw new ConflictException(
           'This media asset is currently attached to one or more competition submissions. Remove or update those submissions before deleting the asset.',
+        );
+      }
+
+      if (competitionSubmissionVersionReferenceCount > 0) {
+        throw new ConflictException(
+          'This media asset is referenced by a finalized competition submission version and cannot be deleted.',
         );
       }
 
@@ -860,6 +870,7 @@ export class MediaService {
         postRefs,
         competitionBannerRefs,
         competitionSubmissionRefs,
+        competitionSubmissionVersionRefs,
       ] = await Promise.all([
         tx.userProfile?.count({
           where: {
@@ -884,6 +895,9 @@ export class MediaService {
         tx.competitionSubmissionMedia.count({
           where: { mediaAssetId: asset.id },
         }),
+        tx.competitionSubmissionVersionMedia.count({
+          where: { mediaAssetId: asset.id },
+        }),
       ]);
 
       if (
@@ -892,7 +906,8 @@ export class MediaService {
         achievementRefs > 0 ||
         postRefs > 0 ||
         competitionBannerRefs > 0 ||
-        competitionSubmissionRefs > 0
+        competitionSubmissionRefs > 0 ||
+        competitionSubmissionVersionRefs > 0
       ) {
         return null;
       }

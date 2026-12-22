@@ -600,12 +600,13 @@ model MediaAsset {
   updatedAt       DateTime              @updatedAt @map("updated_at")
   deletedAt       DateTime?             @map("deleted_at")
 
-  owner                      User                         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  portfolioItems             PortfolioItem[]
-  achievements               Achievement[]
-  postMedia                  PostMedia[]
-  competitionBanners         Competition[]
-  competitionSubmissionMedia CompetitionSubmissionMedia[]
+  owner                             User                                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  portfolioItems                    PortfolioItem[]
+  achievements                      Achievement[]
+  postMedia                         PostMedia[]
+  competitionBanners                Competition[]
+  competitionSubmissionMedia        CompetitionSubmissionMedia[]
+  competitionSubmissionVersionMedia CompetitionSubmissionVersionMedia[]
 
   @@index([ownerId, status])
   @@index([ownerId, category, createdAt])
@@ -1071,13 +1072,30 @@ model CompetitionSubmissionVersion {
   mediaSnapshotJson Json     @map("media_snapshot_json")
   submittedAt       DateTime @default(now()) @map("submitted_at")
 
-  submission  CompetitionSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
-  submittedBy User?                 @relation("CompetitionSubmissionVersionSubmitter", fields: [submittedByUserId], references: [id], onDelete: SetNull)
+  submission       CompetitionSubmission               @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  submittedBy      User?                               @relation("CompetitionSubmissionVersionSubmitter", fields: [submittedByUserId], references: [id], onDelete: SetNull)
+  mediaAttachments CompetitionSubmissionVersionMedia[]
 
   @@unique([submissionId, versionNumber])
   @@index([submissionId, submittedAt])
   @@index([submittedByUserId])
   @@map("competition_submission_versions")
+}
+
+model CompetitionSubmissionVersionMedia {
+  id           String   @id @default(cuid())
+  versionId    String   @map("version_id")
+  mediaAssetId String   @map("media_asset_id")
+  sortOrder    Int      @default(0) @map("sort_order")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  version    CompetitionSubmissionVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  mediaAsset MediaAsset                   @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@unique([versionId, mediaAssetId])
+  @@index([versionId, sortOrder, createdAt])
+  @@index([mediaAssetId])
+  @@map("competition_submission_version_media")
 }
 
 model CompetitionSubmissionAuditLog {
