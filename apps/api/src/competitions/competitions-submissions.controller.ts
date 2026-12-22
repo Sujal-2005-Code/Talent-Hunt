@@ -1,0 +1,53 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import { UserRole } from '@prisma/client';
+import { OriginCsrfGuard } from '../auth/origin-csrf.guard';
+import type { SessionAuthenticatedUser } from '../auth/session.service';
+import { SessionAuthGuard } from '../auth/session-auth.guard';
+import { type ApiSuccessResponse, createSuccessResponse } from '../common/dto/api-response';
+import { CurrentUser, RequirePermissions, RequireRoles } from '../rbac/rbac.decorators';
+import { RbacGuard } from '../rbac/rbac.guard';
+import {
+  CompetitionsSubmissionsService,
+  type SubmissionDraftResponse,
+} from './competitions-submissions.service';
+import { CreateSubmissionDraftDto } from './dto/create-submission-draft.dto';
+
+@Controller('competitions/:slug/submission')
+@UseGuards(SessionAuthGuard, RbacGuard)
+@RequireRoles(UserRole.TALENT)
+@RequirePermissions('competition:participate')
+export class CompetitionsSubmissionsController {
+  constructor(private readonly submissionsService: CompetitionsSubmissionsService) {}
+
+  @Post('draft')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.CREATED)
+  async createIndividualDraft(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Body() dto: CreateSubmissionDraftDto,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    const data = await this.submissionsService.createIndividualDraft(user, slug, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Get()
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async getIndividualSubmission(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    const data = await this.submissionsService.getIndividualSubmission(user, slug);
+    return createSuccessResponse(data);
+  }
+}

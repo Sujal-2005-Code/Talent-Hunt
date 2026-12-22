@@ -32,6 +32,8 @@ export interface LockedCompetitionRow {
   maxParticipants: number | null;
   registrationStart: Date;
   registrationEnd: Date;
+  competitionStart: Date;
+  submissionEnd: Date;
 }
 
 @Injectable()
@@ -62,7 +64,9 @@ export class CompetitionEligibilityService {
         max_team_size AS "maxTeamSize",
         max_participants AS "maxParticipants",
         registration_start AS "registrationStart",
-        registration_end AS "registrationEnd"
+        registration_end AS "registrationEnd",
+        competition_start AS "competitionStart",
+        submission_end AS "submissionEnd"
       FROM competitions
       WHERE slug = ${normalizedSlug}
       FOR UPDATE
@@ -90,6 +94,23 @@ export class CompetitionEligibilityService {
 
     if (nowMs >= endMs) {
       throw new ConflictException('Competition registration window has closed.');
+    }
+  }
+
+  assertWithinSubmissionWindow(
+    competition: Pick<LockedCompetitionRow, 'competitionStart' | 'submissionEnd'>,
+    now: Date = new Date(),
+  ): void {
+    const nowMs = now.getTime();
+    const startMs = competition.competitionStart.getTime();
+    const endMs = competition.submissionEnd.getTime();
+
+    if (nowMs < startMs) {
+      throw new ConflictException('Competition submission window has not opened yet.');
+    }
+
+    if (nowMs >= endMs) {
+      throw new ConflictException('Competition submission window has closed.');
     }
   }
 
