@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import {
   type SubmissionDraftResponse,
 } from './competitions-submissions.service';
 import { CreateSubmissionDraftDto } from './dto/create-submission-draft.dto';
+import { UpdateSubmissionDraftDto } from './dto/update-submission-draft.dto';
 
 @Controller('competitions/:slug/submission')
 @UseGuards(SessionAuthGuard, RbacGuard)
@@ -38,6 +40,18 @@ export class CompetitionsSubmissionsController {
     @Body() dto: CreateSubmissionDraftDto,
   ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
     const data = await this.submissionsService.createIndividualDraft(user, slug, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Patch('draft')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async updateIndividualDraft(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Body() dto: UpdateSubmissionDraftDto,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    const data = await this.submissionsService.updateIndividualDraft(user, slug, dto);
     return createSuccessResponse(data);
   }
 

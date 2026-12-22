@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
@@ -26,6 +27,7 @@ import { CompetitionEligibilityService } from '../dist/competitions/competition-
 import { CompetitionsSubmissionsController } from '../dist/competitions/competitions-submissions.controller.js';
 import { CompetitionsSubmissionsService } from '../dist/competitions/competitions-submissions.service.js';
 import { CreateSubmissionDraftDto } from '../dist/competitions/dto/create-submission-draft.dto.js';
+import { UpdateSubmissionDraftDto } from '../dist/competitions/dto/update-submission-draft.dto.js';
 
 const pipe = new ValidationPipe({
   whitelist: true,
@@ -161,6 +163,103 @@ test('CreateSubmissionDraftDto validates, trims, deduplicates, and rejects inval
         ],
       },
       { type: 'body', metatype: CreateSubmissionDraftDto },
+    ),
+  );
+});
+
+test('UpdateSubmissionDraftDto validates partial updates, rejects null, unknown fields, and invalid URLs', async () => {
+  const partialTitle = await pipe.transform(
+    { title: '  Updated Title  ' },
+    { type: 'body', metatype: UpdateSubmissionDraftDto },
+  );
+  assert.equal(partialTitle.title, 'Updated Title');
+  assert.equal(partialTitle.summary, undefined);
+  assert.equal(partialTitle.description, undefined);
+  assert.equal(partialTitle.externalLinks, undefined);
+
+  const dedupedLinks = await pipe.transform(
+    {
+      externalLinks: [
+        '  https://example.com/a  ',
+        'https://example.com/a',
+        'https://example.com/b',
+      ],
+    },
+    { type: 'body', metatype: UpdateSubmissionDraftDto },
+  );
+  assert.deepEqual(dedupedLinks.externalLinks, ['https://example.com/a', 'https://example.com/b']);
+
+  // Explicit null rejected for non-nullable fields
+  await assert.rejects(() =>
+    pipe.transform({ title: null }, { type: 'body', metatype: UpdateSubmissionDraftDto }),
+  );
+  await assert.rejects(() =>
+    pipe.transform({ summary: null }, { type: 'body', metatype: UpdateSubmissionDraftDto }),
+  );
+  await assert.rejects(() =>
+    pipe.transform({ externalLinks: null }, { type: 'body', metatype: UpdateSubmissionDraftDto }),
+  );
+
+  // Unknown property rejected
+  await assert.rejects(() =>
+    pipe.transform(
+      { title: 'Valid', status: 'LOCKED' },
+      { type: 'body', metatype: UpdateSubmissionDraftDto },
+    ),
+  );
+
+  // Invalid title/summary lengths rejected
+  await assert.rejects(() =>
+    pipe.transform({ title: '   ' }, { type: 'body', metatype: UpdateSubmissionDraftDto }),
+  );
+  await assert.rejects(() =>
+    pipe.transform(
+      { title: 'a'.repeat(161) },
+      { type: 'body', metatype: UpdateSubmissionDraftDto },
+    ),
+  );
+  await assert.rejects(() =>
+    pipe.transform({ summary: '' }, { type: 'body', metatype: UpdateSubmissionDraftDto }),
+  );
+  await assert.rejects(() =>
+    pipe.transform(
+      { summary: 'a'.repeat(501) },
+      { type: 'body', metatype: UpdateSubmissionDraftDto },
+    ),
+  );
+
+  // > 5 links, non-HTTPS, invalid URL, overlong URL rejected
+  await assert.rejects(() =>
+    pipe.transform(
+      {
+        externalLinks: [
+          'https://example.com/1',
+          'https://example.com/2',
+          'https://example.com/3',
+          'https://example.com/4',
+          'https://example.com/5',
+          'https://example.com/6',
+        ],
+      },
+      { type: 'body', metatype: UpdateSubmissionDraftDto },
+    ),
+  );
+  await assert.rejects(() =>
+    pipe.transform(
+      { externalLinks: ['http://example.com/insecure'] },
+      { type: 'body', metatype: UpdateSubmissionDraftDto },
+    ),
+  );
+  await assert.rejects(() =>
+    pipe.transform(
+      { externalLinks: ['not-a-valid-url'] },
+      { type: 'body', metatype: UpdateSubmissionDraftDto },
+    ),
+  );
+  await assert.rejects(() =>
+    pipe.transform(
+      { externalLinks: [`https://example.com/${'x'.repeat(490)}`] },
+      { type: 'body', metatype: UpdateSubmissionDraftDto },
     ),
   );
 });
@@ -489,6 +588,211 @@ test('Individual competition submission draft creation, retrieval, concurrency, 
           summary: 'Too Late',
         }),
       ConflictException,
+    );
+
+    // === Task 6.1.7B.2: PATCH /submission/draft tests ===
+    const fixedNow = new Date(now);
+
+    // Empty PATCH body rejected
+    await assert.rejects(
+      () => controller.updateIndividualDraft(user1, compOpen.slug, {}),
+      BadRequestException,
+    );
+
+    // 1. Update title only (omitted fields remain unchanged)
+    const patchTitle = await service.updateIndividualDraft(
+      user1,
+      compOpen.slug,
+      { title: 'Updated Solo Title' },
+      fixedNow,
+    );
+    assert.equal(patchTitle.submission.title, 'Updated Solo Title');
+    assert.equal(patchTitle.submission.summary, 'Acoustic live recording');
+    assert.equal(patchTitle.submission.description, 'Recorded in one take.');
+    assert.deepEqual(patchTitle.submission.externalLinks, ['https://example.com/vocal']);
+
+    // 2. Update summary only
+    const patchSummary = await service.updateIndividualDraft(
+      user1,
+      compOpen.slug,
+      { summary: 'Updated acoustic summary' },
+      fixedNow,
+    );
+    assert.equal(patchSummary.submission.title, 'Updated Solo Title');
+    assert.equal(patchSummary.submission.summary, 'Updated acoustic summary');
+
+    // 3. Update description only
+    const patchDesc = await service.updateIndividualDraft(
+      user1,
+      compOpen.slug,
+      { description: 'Updated full notes.' },
+      fixedNow,
+    );
+    assert.equal(patchDesc.submission.description, 'Updated full notes.');
+    assert.equal(patchDesc.submission.summary, 'Updated acoustic summary');
+
+    // 4. Update externalLinks only
+    const patchLinks = await service.updateIndividualDraft(
+      user1,
+      compOpen.slug,
+      { externalLinks: ['https://example.com/v2', 'https://github.com/example/v2'] },
+      fixedNow,
+    );
+    assert.deepEqual(patchLinks.submission.externalLinks, [
+      'https://example.com/v2',
+      'https://github.com/example/v2',
+    ]);
+
+    // 5. Update multiple fields together via controller
+    const patchMulti = await controller.updateIndividualDraft(user1, compOpen.slug, {
+      title: 'Final Draft Title',
+      summary: 'Final Draft Summary',
+    });
+    assert.equal(patchMulti.success, true);
+    assert.equal(patchMulti.data.submission.title, 'Final Draft Title');
+    assert.equal(patchMulti.data.submission.summary, 'Final Draft Summary');
+    assert.equal(patchMulti.data.submission.description, 'Updated full notes.');
+
+    // 21 & 22. Audit logs record DRAFT_UPDATED with updatedFields; 0 versions created
+    const user1Audits = await prisma.competitionSubmissionAuditLog.findMany({
+      where: { submissionId: createRes.data.submission.id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    assert.equal(user1Audits.length, 6); // 1 DRAFT_CREATED + 5 DRAFT_UPDATED
+    assert.equal(user1Audits[1].action, CompetitionSubmissionAuditAction.DRAFT_UPDATED);
+    assert.deepEqual(user1Audits[1].metadata, { updatedFields: ['title'] });
+    assert.deepEqual(user1Audits[5].metadata, { updatedFields: ['title', 'summary'] });
+    assert.equal(
+      await prisma.competitionSubmissionVersion.count({
+        where: { submissionId: createRes.data.submission.id },
+      }),
+      0,
+    );
+
+    // 15, 16, 17. Missing, withdrawn, cancelled, disqualified registrations rejected on PATCH
+    await assert.rejects(
+      () =>
+        service.updateIndividualDraft(
+          userUnregistered,
+          compOpen.slug,
+          { title: 'No Reg' },
+          fixedNow,
+        ),
+      NotFoundException,
+    );
+    await assert.rejects(
+      () => service.updateIndividualDraft(userWithdrawn, compOpen.slug, { title: 'WD' }, fixedNow),
+      ConflictException,
+    );
+    await assert.rejects(
+      () => service.updateIndividualDraft(userCancelled, compOpen.slug, { title: 'CAN' }, fixedNow),
+      ConflictException,
+    );
+    await assert.rejects(
+      () =>
+        service.updateIndividualDraft(userDisqualified, compOpen.slug, { title: 'DQ' }, fixedNow),
+      ForbiddenException,
+    );
+
+    // 18. Missing submission returns 404 on PATCH
+    await assert.rejects(
+      () =>
+        service.updateIndividualDraft(
+          user1,
+          compNotStarted.slug,
+          { title: 'No Draft' },
+          new Date(now + 2 * day),
+        ),
+      NotFoundException,
+    );
+
+    // 20. Outside submission window (including exact submissionEnd boundary) rejected
+    await assert.rejects(
+      () =>
+        service.updateIndividualDraft(
+          user1,
+          compOpen.slug,
+          { title: 'Before Start' },
+          new Date(compOpen.competitionStart.getTime() - 1),
+        ),
+      ConflictException,
+    );
+    await assert.rejects(
+      () =>
+        service.updateIndividualDraft(
+          user1,
+          compOpen.slug,
+          { title: 'At Exact End' },
+          compOpen.submissionEnd,
+        ),
+      ConflictException,
+    );
+
+    // 23. Concurrent PATCH requests serialize cleanly and preserve valid state & audit logs
+    const [p1, p2] = await Promise.allSettled([
+      service.updateIndividualDraft(
+        user2,
+        compOpen.slug,
+        { title: 'Concurrent Patch 1' },
+        fixedNow,
+      ),
+      service.updateIndividualDraft(
+        user2,
+        compOpen.slug,
+        { summary: 'Concurrent Summary 2' },
+        fixedNow,
+      ),
+    ]);
+    assert.equal(p1.status, 'fulfilled');
+    assert.equal(p2.status, 'fulfilled');
+    const user2Final = await prisma.competitionSubmission.findUnique({
+      where: { registrationId: reg2.id },
+      include: { auditLogs: true },
+    });
+    assert.equal(user2Final?.title, 'Concurrent Patch 1');
+    assert.equal(user2Final?.summary, 'Concurrent Summary 2');
+    assert.equal(user2Final?.auditLogs.length, 3); // 1 DRAFT_CREATED + 2 DRAFT_UPDATED
+
+    // 19. SUBMITTED, LOCKED, and DISQUALIFIED submissions cannot be updated
+    for (const blockedStatus of [
+      CompetitionSubmissionStatus.SUBMITTED,
+      CompetitionSubmissionStatus.LOCKED,
+      CompetitionSubmissionStatus.DISQUALIFIED,
+    ]) {
+      await prisma.competitionSubmission.update({
+        where: { id: createRes.data.submission.id },
+        data: {
+          status: blockedStatus,
+          disqualifiedAt:
+            blockedStatus === CompetitionSubmissionStatus.DISQUALIFIED ? new Date() : null,
+        },
+      });
+      await assert.rejects(
+        () =>
+          service.updateIndividualDraft(
+            user1,
+            compOpen.slug,
+            { title: `Blocked ${blockedStatus}` },
+            fixedNow,
+          ),
+        ConflictException,
+      );
+    }
+
+    // 24. GET remains read-only after updates
+    const beforeFinalGet = await prisma.competitionSubmission.findUnique({
+      where: { id: createRes.data.submission.id },
+    });
+    await controller.getIndividualSubmission(user1, compOpen.slug);
+    const afterFinalGet = await prisma.competitionSubmission.findUnique({
+      where: { id: createRes.data.submission.id },
+    });
+    assert.equal(beforeFinalGet?.updatedAt.getTime(), afterFinalGet?.updatedAt.getTime());
+    assert.equal(
+      await prisma.competitionSubmissionVersion.count({
+        where: { submissionId: createRes.data.submission.id },
+      }),
+      0,
     );
   } finally {
     await cleanup();
