@@ -24,6 +24,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CompetitionEligibilityService } from './competition-eligibility.service';
 import type { AttachSubmissionMediaDto } from './dto/attach-submission-media.dto';
 import type { CreateSubmissionDraftDto } from './dto/create-submission-draft.dto';
+import type { ReopenSubmissionDto } from './dto/reopen-submission.dto';
 import type { UpdateSubmissionDraftDto } from './dto/update-submission-draft.dto';
 
 const SLUG_FORMAT_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -1007,6 +1008,207 @@ export class CompetitionsSubmissionsService {
       mediaSnapshot,
       submittedAt: version.submittedAt.toISOString(),
     };
+  }
+
+  async reopenSubmissionByAdmin(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawSubmissionId: string,
+    dto: ReopenSubmissionDto,
+    referenceDate: Date = new Date(),
+  ): Promise<{ submission: SubmissionDraftResponse }> {
+    const competitionId = rawCompetitionId.trim();
+    const submissionId = rawSubmissionId.trim();
+
+    if (!ID_FORMAT_REGEX.test(competitionId) || !ID_FORMAT_REGEX.test(submissionId)) {
+      throw new BadRequestException('Invalid competition or submission identifier.');
+    }
+
+    const reopenUntilDate = new Date(dto.reopenUntil);
+    if (Number.isNaN(reopenUntilDate.getTime())) {
+      throw new BadRequestException('reopenUntil must be a valid ISO-8601 datetime.');
+    }
+
+    if (reopenUntilDate.getTime() <= referenceDate.getTime()) {
+      throw new BadRequestException('reopenUntil must be in the future.');
+    }
+
+    const submission = await this.prisma.$transaction(async (tx) => {
+      const lockedCompetitions = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: CompetitionStatus;
+          createdById: string;
+          judgingStart: Date;
+        }>
+      >`
+        SELECT
+          id,
+          status,
+          created_by_id AS "createdById",
+          judging_start AS "judgingStart"
+        FROM competitions
+        WHERE id = ${competitionId}
+        FOR UPDATE
+      `;
+
+      const competition = lockedCompetitions[0];
+      if (!competition) {
+        throw new NotFoundException('Competition not found.');
+      }
+
+      const hasManageAll = authUser.permissions.includes('competition:manage_all');
+
+      if (!hasManageAll && competition.createdById !== authUser.id) {
+        throw new ForbiddenException(
+          'You do not have permission to reopen submissions for this competition.',
+        );
+      }
+
+      if (competition.status !== CompetitionStatus.PUBLISHED) {
+        throw new ConflictException(
+          `Only PUBLISHED competitions can have submissions reopened (current status: ${competition.status}).`,
+        );
+      }
+
+      if (referenceDate.getTime() >= competition.judgingStart.getTime()) {
+        throw new ConflictException('Submissions cannot be reopened after judging has started.');
+      }
+
+      if (reopenUntilDate.getTime() > competition.judgingStart.getTime()) {
+        throw new BadRequestException('reopenUntil cannot exceed competition judgingStart.');
+      }
+
+      const submissionMeta = await tx.competitionSubmission.findUnique({
+        where: { id: submissionId },
+        select: { id: true, competitionId: true, registrationId: true },
+      });
+
+      if (!submissionMeta || submissionMeta.competitionId !== competition.id) {
+        throw new NotFoundException('Submission not found for this competition.');
+      }
+
+      const registrationMeta = await tx.competitionRegistration.findUnique({
+        where: { id: submissionMeta.registrationId },
+        select: {
+          id: true,
+          competitionId: true,
+          registrationType: true,
+          teamId: true,
+        },
+      });
+
+      if (!registrationMeta || registrationMeta.competitionId !== competition.id) {
+        throw new NotFoundException('Competition registration not found.');
+      }
+
+      if (
+        registrationMeta.registrationType === CompetitionRegistrationType.TEAM &&
+        registrationMeta.teamId
+      ) {
+        const lockedTeams = await tx.$queryRaw<
+          Array<{ id: string; status: CompetitionTeamStatus }>
+        >`
+          SELECT id, status
+          FROM competition_teams
+          WHERE id = ${registrationMeta.teamId}
+            AND competition_id = ${competition.id}
+          FOR UPDATE
+        `;
+
+        const team = lockedTeams[0];
+        if (!team) {
+          throw new NotFoundException('Competition team not found.');
+        }
+
+        if (team.status !== CompetitionTeamStatus.REGISTERED) {
+          throw new ConflictException(
+            `Only REGISTERED teams can have submissions reopened (current status: ${team.status}).`,
+          );
+        }
+      }
+
+      const lockedRegistrations = await tx.$queryRaw<
+        Array<{ id: string; status: CompetitionRegistrationStatus }>
+      >`
+        SELECT id, status
+        FROM competition_registrations
+        WHERE id = ${registrationMeta.id}
+          AND competition_id = ${competition.id}
+        FOR UPDATE
+      `;
+
+      const registration = lockedRegistrations[0];
+      if (!registration) {
+        throw new NotFoundException('Competition registration not found.');
+      }
+
+      if (registration.status === CompetitionRegistrationStatus.DISQUALIFIED) {
+        throw new ForbiddenException('Disqualified participation cannot be reopened.');
+      }
+
+      if (registration.status !== CompetitionRegistrationStatus.REGISTERED) {
+        throw new ConflictException(
+          `Only REGISTERED participations can be reopened (current status: ${registration.status}).`,
+        );
+      }
+
+      const lockedSubmissions = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: CompetitionSubmissionStatus;
+          currentVersion: number;
+        }>
+      >`
+        SELECT id, status, current_version AS "currentVersion"
+        FROM competition_submissions
+        WHERE id = ${submissionMeta.id}
+          AND competition_id = ${competition.id}
+        FOR UPDATE
+      `;
+
+      const lockedSubmission = lockedSubmissions[0];
+      if (!lockedSubmission) {
+        throw new NotFoundException('Submission not found.');
+      }
+
+      if (lockedSubmission.status !== CompetitionSubmissionStatus.SUBMITTED) {
+        throw new ConflictException(
+          `Only SUBMITTED submissions can be reopened (current status: ${lockedSubmission.status}).`,
+        );
+      }
+
+      await tx.competitionSubmission.update({
+        where: { id: lockedSubmission.id },
+        data: {
+          status: CompetitionSubmissionStatus.DRAFT,
+          reopenUntil: reopenUntilDate,
+        },
+      });
+
+      await tx.competitionSubmissionAuditLog.create({
+        data: {
+          submissionId: lockedSubmission.id,
+          actorUserId: authUser.id,
+          action: CompetitionSubmissionAuditAction.REOPENED,
+          previousStatus: CompetitionSubmissionStatus.SUBMITTED,
+          newStatus: CompetitionSubmissionStatus.DRAFT,
+          reason: dto.reason,
+          metadata: {
+            previousStatus: CompetitionSubmissionStatus.SUBMITTED,
+            currentVersion: lockedSubmission.currentVersion,
+            reopenUntil: reopenUntilDate.toISOString(),
+            adminUserId: authUser.id,
+            reason: dto.reason,
+          },
+        },
+      });
+
+      const updated = await this.findSubmissionProjection(tx, lockedSubmission.id);
+      return this.toSubmissionResponse(updated, this.mapSubmissionMedia(updated.media));
+    });
+
+    return { submission };
   }
 
   async detachSubmissionMedia(

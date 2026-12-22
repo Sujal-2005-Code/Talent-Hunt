@@ -22,9 +22,14 @@ import {
   type AdminCompetitionResponse,
   CompetitionsAdminService,
 } from './competitions-admin.service';
+import {
+  CompetitionsSubmissionsService,
+  type SubmissionDraftResponse,
+} from './competitions-submissions.service';
 import { CancelCompetitionDto } from './dto/cancel-competition.dto';
 import { CreateCompetitionDto } from './dto/create-competition.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
+import { ReopenSubmissionDto } from './dto/reopen-submission.dto';
 import { UpdateCompetitionDto } from './dto/update-competition.dto';
 
 @Controller('admin/competitions')
@@ -32,7 +37,10 @@ import { UpdateCompetitionDto } from './dto/update-competition.dto';
 @RequireRoles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @RequirePermissions('admin:access', 'competition:manage')
 export class CompetitionsAdminController {
-  constructor(private readonly competitionsAdminService: CompetitionsAdminService) {}
+  constructor(
+    private readonly competitionsAdminService: CompetitionsAdminService,
+    private readonly submissionsService: CompetitionsSubmissionsService,
+  ) {}
 
   @Post()
   @UseGuards(OriginCsrfGuard)
@@ -107,6 +115,24 @@ export class CompetitionsAdminController {
     @Body() dto: CancelCompetitionDto,
   ): Promise<ApiSuccessResponse<{ competition: AdminCompetitionResponse }>> {
     const data = await this.competitionsAdminService.cancelCompetition(user, id, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/submissions/:submissionId/reopen')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async reopenSubmission(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('submissionId') submissionId: string,
+    @Body() dto: ReopenSubmissionDto,
+  ): Promise<ApiSuccessResponse<{ submission: SubmissionDraftResponse }>> {
+    const data = await this.submissionsService.reopenSubmissionByAdmin(
+      user,
+      competitionId,
+      submissionId,
+      dto,
+    );
     return createSuccessResponse(data);
   }
 }
