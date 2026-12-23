@@ -724,7 +724,7 @@ test('Judging database foundation enforces models, composite FKs, rubric totals,
         where: { id: rev1.id },
         data: { status: SubmissionScoreRevisionStatus.SUPERSEDED },
       });
-      return tx.submissionScoreRevision.create({
+      const created = await tx.submissionScoreRevision.create({
         data: {
           id: 'rev_2',
           submissionScoreId: score.id,
@@ -739,6 +739,29 @@ test('Judging database foundation enforces models, composite FKs, rubric totals,
           createdById: 'adm_j1',
         },
       });
+      await tx.submissionCriterionScore.createMany({
+        data: [
+          {
+            revisionId: created.id,
+            competitionId: comp1.id,
+            criterionId: crit1.id,
+            criterionName: crit1.name,
+            criterionMaxScore: crit1.maxScore,
+            criterionWeightBps: crit1.weightBps,
+            rawScore: '8.50',
+          },
+          {
+            revisionId: created.id,
+            competitionId: comp1.id,
+            criterionId: crit2.id,
+            criterionName: crit2.name,
+            criterionMaxScore: crit2.maxScore,
+            criterionWeightBps: crit2.weightBps,
+            rawScore: '16.50',
+          },
+        ],
+      });
+      return created;
     });
     assert.equal(rev2.previousRevisionId, rev1.id);
     assert.equal(rev2.status, SubmissionScoreRevisionStatus.FINALIZED);
