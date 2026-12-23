@@ -312,6 +312,8 @@ enum JudgingAuditAction {
   CRITERION_CREATED
   CRITERION_UPDATED
   CRITERION_DEACTIVATED
+  SCORE_DRAFT_CREATED
+  SCORE_DRAFT_UPDATED
   SCORE_FINALIZED
   SCORE_CORRECTED
   JUDGE_RECUSED
@@ -1306,6 +1308,7 @@ model EvaluationCriterion {
 
   competition     Competition                @relation(fields: [competitionId], references: [id], onDelete: Restrict)
   criterionScores SubmissionCriterionScore[]
+  draftItems      SubmissionScoreDraftItem[]
 
   @@unique([id, competitionId])
   @@index([competitionId, isActive, sortOrder])
@@ -1313,20 +1316,22 @@ model EvaluationCriterion {
 }
 
 model SubmissionScore {
-  id              String   @id @default(cuid())
-  competitionId   String   @map("competition_id")
-  submissionId    String   @map("submission_id")
-  lockedVersionId String   @map("locked_version_id")
-  assignmentId    String   @unique @map("assignment_id")
-  judgeId         String   @map("judge_id")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  id                  String   @id @default(cuid())
+  competitionId       String   @map("competition_id")
+  submissionId        String   @map("submission_id")
+  lockedVersionId     String   @map("locked_version_id")
+  assignmentId        String   @unique @map("assignment_id")
+  judgeId             String   @map("judge_id")
+  draftOverallComment String?  @map("draft_overall_comment") @db.VarChar(2000)
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
 
   competition      Competition                  @relation(fields: [competitionId], references: [id], onDelete: Cascade)
   submission       CompetitionSubmission        @relation(fields: [submissionId, competitionId], references: [id, competitionId], onDelete: Restrict)
   lockedVersion    CompetitionSubmissionVersion @relation(fields: [lockedVersionId, submissionId], references: [id, submissionId], onDelete: Restrict)
   assignment       SubmissionJudgeAssignment    @relation(fields: [assignmentId, competitionId, submissionId, judgeId], references: [id, competitionId, submissionId, competitionJudgeId], onDelete: Restrict)
   judge            CompetitionJudge             @relation(fields: [judgeId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  draftItems       SubmissionScoreDraftItem[]
   revisions        SubmissionScoreRevision[]
   judgingAuditLogs JudgingAuditLog[]
 
@@ -1336,6 +1341,25 @@ model SubmissionScore {
   @@index([judgeId])
   @@index([lockedVersionId])
   @@map("submission_scores")
+}
+
+model SubmissionScoreDraftItem {
+  id                String   @id @default(cuid())
+  submissionScoreId String   @map("submission_score_id")
+  competitionId     String   @map("competition_id")
+  criterionId       String   @map("criterion_id")
+  rawScore          Decimal  @map("raw_score") @db.Decimal(6, 2)
+  comment           String?  @db.VarChar(1000)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  submissionScore SubmissionScore     @relation(fields: [submissionScoreId, competitionId], references: [id, competitionId], onDelete: Cascade)
+  criterion       EvaluationCriterion @relation(fields: [criterionId, competitionId], references: [id, competitionId], onDelete: Restrict)
+
+  @@unique([submissionScoreId, criterionId])
+  @@index([criterionId])
+  @@index([competitionId])
+  @@map("submission_score_draft_items")
 }
 
 model SubmissionScoreRevision {

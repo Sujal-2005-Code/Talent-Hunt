@@ -29,6 +29,7 @@ import type { DeclareJudgeConflictDto } from './dto/declare-judge-conflict.dto';
 import type { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
 import type { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
 import type { ResolveJudgeConflictDto } from './dto/resolve-judge-conflict.dto';
+import type { UpsertScoreDraftDto } from './dto/upsert-score-draft.dto';
 
 const ID_FORMAT_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 export const MINIMUM_JUDGES_PER_SUBMISSION = 2;
@@ -91,6 +92,87 @@ export interface JudgeConflictDeclarationResponse {
   reviewedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface JudgeCompetitionSummaryResponse {
+  id: string;
+  slug: string;
+  title: string;
+  judgingStart: string;
+  judgingEnd: string;
+}
+
+export interface JudgeActiveCriterionResponse {
+  id: string;
+  name: string;
+  description: string | null;
+  maxScore: number;
+  weightBps: number;
+  sortOrder: number;
+  isRequired: boolean;
+}
+
+export interface JudgeLockedMediaItemResponse {
+  mediaAssetId: string;
+  sortOrder: number;
+  resourceType: string;
+  category: string;
+  secureUrl: string | null;
+  thumbnailUrl: string | null;
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+  durationSec: number | null;
+}
+
+export interface JudgeLockedVersionResponse {
+  id: string;
+  versionNumber: number;
+  title: string;
+  summary: string;
+  description: string | null;
+  externalLinks: unknown[];
+  media: JudgeLockedMediaItemResponse[];
+  submittedAt: string;
+}
+
+export interface JudgeScoreItemResponse {
+  criterionId: string;
+  rawScore: number;
+  comment: string | null;
+}
+
+export interface JudgeOwnScoreResponse {
+  id: string;
+  status: 'NONE' | 'DRAFT' | 'FINALIZED';
+  hasDraft: boolean;
+  isFinalized: boolean;
+  overallComment: string | null;
+  items: JudgeScoreItemResponse[];
+  updatedAt: string;
+}
+
+export interface JudgeAssignedSubmissionResponse {
+  submissionId: string;
+  assignmentId: string;
+  assignmentStatus: SubmissionJudgeAssignmentStatus;
+  lockedVersion: JudgeLockedVersionResponse;
+  scoreStatus: 'NONE' | 'DRAFT' | 'FINALIZED';
+  hasDraft: boolean;
+  isFinalized: boolean;
+  score: JudgeOwnScoreResponse | null;
+}
+
+export interface JudgeAssignedSubmissionsListResponse {
+  competition: JudgeCompetitionSummaryResponse;
+  criteria: JudgeActiveCriterionResponse[];
+  submissions: JudgeAssignedSubmissionResponse[];
+}
+
+export interface JudgeAssignedSubmissionDetailResponse {
+  competition: JudgeCompetitionSummaryResponse;
+  criteria: JudgeActiveCriterionResponse[];
+  submission: JudgeAssignedSubmissionResponse;
 }
 
 @Injectable()
@@ -1047,6 +1129,416 @@ export class CompetitionsJudgingService {
     });
   }
 
+  async listAssignedSubmissions(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    referenceDate?: Date,
+  ): Promise<JudgeAssignedSubmissionsListResponse> {
+    const normalizedSlug = slug.trim().toLowerCase();
+    const competition = await this.prisma.competition.findUnique({
+      where: { slug: normalizedSlug },
+      select: {
+        id: true,
+        slug: true,
+        title: true,
+        status: true,
+        judgingStart: true,
+        judgingEnd: true,
+      },
+    });
+
+    if (!competition || competition.status !== CompetitionStatus.PUBLISHED) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    const effectiveDate = referenceDate ?? new Date();
+    if (effectiveDate.getTime() < competition.judgingStart.getTime()) {
+      throw new ConflictException('Judging has not started yet.');
+    }
+    if (effectiveDate.getTime() >= competition.judgingEnd.getTime()) {
+      throw new ConflictException('Judging window has closed.');
+    }
+
+    const judge = await this.prisma.competitionJudge.findUnique({
+      where: {
+        competitionId_userId: {
+          competitionId: competition.id,
+          userId: authUser.id,
+        },
+      },
+      include: {
+        user: {
+          select: {
+            status: true,
+            emailVerified: true,
+            role: true,
+            userRoles: { select: { role: { select: { name: true } } } },
+          },
+        },
+      },
+    });
+
+    const hasJudgeRole =
+      judge?.user !== undefined &&
+      judge.user !== null &&
+      (judge.user.role === UserRole.JUDGE ||
+        judge.user.userRoles.some((entry) => entry.role.name === UserRole.JUDGE));
+
+    if (
+      !judge ||
+      judge.status !== CompetitionJudgeStatus.ACTIVE ||
+      judge.user.status !== AccountStatus.ACTIVE ||
+      !judge.user.emailVerified ||
+      !hasJudgeRole
+    ) {
+      throw new ForbiddenException('You are not an active eligible judge for this competition.');
+    }
+
+    const [criteria, assignments] = await Promise.all([
+      this.prisma.evaluationCriterion.findMany({
+        where: { competitionId: competition.id, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.submissionJudgeAssignment.findMany({
+        where: {
+          competitionId: competition.id,
+          competitionJudgeId: judge.id,
+          status: { in: [...ACTIVE_ASSIGNMENT_STATUSES] },
+          submission: {
+            status: CompetitionSubmissionStatus.LOCKED,
+            lockedVersionId: { not: null },
+            registration: {
+              status: CompetitionRegistrationStatus.REGISTERED,
+            },
+          },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        include: {
+          conflictDeclarations: {
+            where: {
+              status: {
+                in: [
+                  JudgeConflictDeclarationStatus.PENDING_REVIEW,
+                  JudgeConflictDeclarationStatus.CONFIRMED_CONFLICT,
+                ],
+              },
+            },
+            select: { id: true },
+          },
+          submission: {
+            select: {
+              id: true,
+              createdById: true,
+              submittedById: true,
+              registration: {
+                select: {
+                  registrationType: true,
+                  userId: true,
+                  teamId: true,
+                  team: {
+                    select: {
+                      status: true,
+                      leaderId: true,
+                      members: {
+                        where: {
+                          userId: authUser.id,
+                          status: {
+                            in: [
+                              CompetitionTeamMemberStatus.ACCEPTED,
+                              CompetitionTeamMemberStatus.INVITED,
+                            ],
+                          },
+                        },
+                        select: { id: true },
+                      },
+                    },
+                  },
+                },
+              },
+              lockedVersion: {
+                select: {
+                  id: true,
+                  versionNumber: true,
+                  title: true,
+                  summary: true,
+                  description: true,
+                  externalLinksJson: true,
+                  submittedAt: true,
+                  mediaAttachments: {
+                    orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+                    select: {
+                      sortOrder: true,
+                      mediaAsset: {
+                        select: {
+                          id: true,
+                          resourceType: true,
+                          category: true,
+                          secureUrl: true,
+                          thumbnailUrl: true,
+                          mimeType: true,
+                          width: true,
+                          height: true,
+                          durationSec: true,
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          score: {
+            include: {
+              draftItems: {
+                orderBy: [{ criterionId: 'asc' }],
+              },
+              revisions: {
+                where: { status: 'FINALIZED' },
+                take: 1,
+                include: {
+                  criterionScores: {
+                    orderBy: [{ criterionId: 'asc' }],
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const eligibleSubmissions: JudgeAssignedSubmissionResponse[] = [];
+    for (const assignment of assignments) {
+      if (assignment.conflictDeclarations.length > 0) {
+        continue;
+      }
+      const sub = assignment.submission;
+      if (!sub.lockedVersion) {
+        continue;
+      }
+      const reg = sub.registration;
+      if (
+        reg.registrationType === CompetitionRegistrationType.TEAM &&
+        reg.team?.status !== CompetitionTeamStatus.REGISTERED
+      ) {
+        continue;
+      }
+      if (
+        sub.createdById === authUser.id ||
+        sub.submittedById === authUser.id ||
+        reg.userId === authUser.id ||
+        reg.team?.leaderId === authUser.id ||
+        (reg.team?.members.length ?? 0) > 0
+      ) {
+        continue;
+      }
+
+      eligibleSubmissions.push(
+        this.toAssignedSubmissionResponse(
+          sub.id,
+          assignment.id,
+          assignment.status,
+          sub.lockedVersion,
+          assignment.score,
+        ),
+      );
+    }
+
+    return {
+      competition: this.toJudgeCompetitionSummary(competition),
+      criteria: criteria.map((item) => this.toJudgeCriterionResponse(item)),
+      submissions: eligibleSubmissions,
+    };
+  }
+
+  async getAssignedSubmission(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    rawSubmissionId: string,
+    referenceDate?: Date,
+  ): Promise<JudgeAssignedSubmissionDetailResponse> {
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+
+    return this.prisma.$transaction(async (tx) => {
+      const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+        tx,
+        slug,
+      );
+      const effectiveDate = referenceDate ?? new Date();
+      const access = await this.assertJudgeCanAccessSubmission(
+        tx,
+        competition,
+        submissionId,
+        authUser.id,
+        effectiveDate,
+      );
+
+      return this.buildAssignedSubmissionDetail(tx, competition, access.assignmentId);
+    });
+  }
+
+  async upsertScoreDraft(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    rawSubmissionId: string,
+    dto: UpsertScoreDraftDto,
+    referenceDate?: Date,
+  ): Promise<JudgeAssignedSubmissionDetailResponse> {
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+
+    const hasItems = dto.items !== undefined && dto.items.length > 0;
+    const hasOverallComment = dto.overallComment !== undefined;
+    if (!hasItems && !hasOverallComment) {
+      throw new BadRequestException(
+        'Score draft update must include at least one criterion score or an overallComment.',
+      );
+    }
+
+    if (dto.items !== undefined) {
+      const seen = new Set<string>();
+      for (const item of dto.items) {
+        if (seen.has(item.criterionId)) {
+          throw new BadRequestException(`Duplicate criterionId: ${item.criterionId}.`);
+        }
+        seen.add(item.criterionId);
+      }
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+        tx,
+        slug,
+      );
+      const effectiveDate = referenceDate ?? new Date();
+      const access = await this.assertJudgeCanAccessSubmission(
+        tx,
+        competition,
+        submissionId,
+        authUser.id,
+        effectiveDate,
+      );
+
+      const activeCriteria = await tx.evaluationCriterion.findMany({
+        where: { competitionId: competition.id, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+      const criteriaById = new Map(activeCriteria.map((c) => [c.id, c]));
+
+      for (const item of dto.items ?? []) {
+        const criterion = criteriaById.get(item.criterionId);
+        if (!criterion) {
+          throw new BadRequestException(
+            `Criterion ${item.criterionId} is not an active criterion for this competition.`,
+          );
+        }
+        if (
+          !Number.isFinite(item.rawScore) ||
+          item.rawScore < 0 ||
+          item.rawScore > criterion.maxScore
+        ) {
+          throw new BadRequestException(
+            `rawScore for criterion ${item.criterionId} must be between 0 and ${criterion.maxScore}.`,
+          );
+        }
+      }
+
+      const lockedScores = await tx.$queryRaw<Array<{ id: string; lockedVersionId: string }>>`
+        SELECT id, locked_version_id AS "lockedVersionId"
+        FROM submission_scores
+        WHERE assignment_id = ${access.assignmentId}
+        FOR UPDATE
+      `;
+
+      let scoreId: string;
+      let isNewDraft = false;
+
+      if (lockedScores[0]) {
+        scoreId = lockedScores[0].id;
+        const finalizedRevision = await tx.submissionScoreRevision.findFirst({
+          where: { submissionScoreId: scoreId },
+          select: { id: true },
+        });
+        if (finalizedRevision) {
+          throw new ConflictException('Finalized score cannot be modified.');
+        }
+
+        if (dto.overallComment !== undefined) {
+          await tx.submissionScore.update({
+            where: { id: scoreId },
+            data: { draftOverallComment: dto.overallComment },
+          });
+        }
+      } else {
+        isNewDraft = true;
+        const createdScore = await tx.submissionScore.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: access.submissionId,
+            lockedVersionId: access.lockedVersionId,
+            assignmentId: access.assignmentId,
+            judgeId: access.competitionJudgeId,
+            draftOverallComment: dto.overallComment ?? null,
+          },
+          select: { id: true },
+        });
+        scoreId = createdScore.id;
+      }
+
+      const sortedItems = [...(dto.items ?? [])].sort((a, b) =>
+        a.criterionId.localeCompare(b.criterionId),
+      );
+      for (const item of sortedItems) {
+        await tx.submissionScoreDraftItem.upsert({
+          where: {
+            submissionScoreId_criterionId: {
+              submissionScoreId: scoreId,
+              criterionId: item.criterionId,
+            },
+          },
+          create: {
+            submissionScoreId: scoreId,
+            competitionId: competition.id,
+            criterionId: item.criterionId,
+            rawScore: item.rawScore.toFixed(2),
+            comment: item.comment ?? null,
+          },
+          update: {
+            rawScore: item.rawScore.toFixed(2),
+            ...(item.comment !== undefined ? { comment: item.comment } : {}),
+          },
+        });
+      }
+
+      if (access.assignmentStatus === SubmissionJudgeAssignmentStatus.ASSIGNED) {
+        await tx.submissionJudgeAssignment.update({
+          where: { id: access.assignmentId },
+          data: { status: SubmissionJudgeAssignmentStatus.IN_PROGRESS },
+        });
+      }
+
+      await tx.judgingAuditLog.create({
+        data: {
+          competitionId: competition.id,
+          submissionId: access.submissionId,
+          assignmentId: access.assignmentId,
+          submissionScoreId: scoreId,
+          actorUserId: authUser.id,
+          action: isNewDraft
+            ? JudgingAuditAction.SCORE_DRAFT_CREATED
+            : JudgingAuditAction.SCORE_DRAFT_UPDATED,
+          metadata: {
+            lockedVersionId: access.lockedVersionId,
+            updatedCriterionIds: sortedItems.map((i) => i.criterionId),
+            criterionCount: sortedItems.length,
+            hasOverallComment: dto.overallComment !== undefined,
+          },
+        },
+      });
+
+      return this.buildAssignedSubmissionDetail(tx, competition, access.assignmentId);
+    });
+  }
+
   /**
    * Authorizes a judge's live access to a locked submission inside a transaction
    * following the canonical lock order. Used by conflict and scoring workflows.
@@ -1067,6 +1559,7 @@ export class CompetitionsJudgingService {
     lockedVersionId: string;
     competitionJudgeId: string;
     assignmentId: string;
+    assignmentStatus: SubmissionJudgeAssignmentStatus;
   }> {
     if (competition.status !== CompetitionStatus.PUBLISHED) {
       throw new ConflictException('Competition is not published.');
@@ -1138,6 +1631,7 @@ export class CompetitionsJudgingService {
       lockedVersionId: context.submission.lockedVersionId,
       competitionJudgeId: judge.id,
       assignmentId: assignment.id,
+      assignmentStatus: assignment.status,
     };
   }
 
@@ -1527,6 +2021,248 @@ export class CompetitionsJudgingService {
       reviewedAt: conflict.reviewedAt ? conflict.reviewedAt.toISOString() : null,
       createdAt: conflict.createdAt.toISOString(),
       updatedAt: conflict.updatedAt.toISOString(),
+    };
+  }
+
+  private async buildAssignedSubmissionDetail(
+    tx: Prisma.TransactionClient,
+    competition: {
+      id: string;
+      slug: string;
+      title: string;
+      judgingStart: Date;
+      judgingEnd: Date;
+    },
+    assignmentId: string,
+  ): Promise<JudgeAssignedSubmissionDetailResponse> {
+    const [criteria, assignment] = await Promise.all([
+      tx.evaluationCriterion.findMany({
+        where: { competitionId: competition.id, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      tx.submissionJudgeAssignment.findUniqueOrThrow({
+        where: { id: assignmentId },
+        include: {
+          submission: {
+            select: {
+              id: true,
+              lockedVersion: {
+                select: {
+                  id: true,
+                  versionNumber: true,
+                  title: true,
+                  summary: true,
+                  description: true,
+                  externalLinksJson: true,
+                  submittedAt: true,
+                  mediaAttachments: {
+                    orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+                    select: {
+                      sortOrder: true,
+                      mediaAsset: {
+                        select: {
+                          id: true,
+                          resourceType: true,
+                          category: true,
+                          secureUrl: true,
+                          thumbnailUrl: true,
+                          mimeType: true,
+                          width: true,
+                          height: true,
+                          durationSec: true,
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          score: {
+            include: {
+              draftItems: {
+                orderBy: [{ criterionId: 'asc' }],
+              },
+              revisions: {
+                where: { status: 'FINALIZED' },
+                take: 1,
+                include: {
+                  criterionScores: {
+                    orderBy: [{ criterionId: 'asc' }],
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    if (!assignment.submission.lockedVersion) {
+      throw new ConflictException('Submission locked version is missing.');
+    }
+
+    return {
+      competition: this.toJudgeCompetitionSummary(competition),
+      criteria: criteria.map((item) => this.toJudgeCriterionResponse(item)),
+      submission: this.toAssignedSubmissionResponse(
+        assignment.submission.id,
+        assignment.id,
+        assignment.status,
+        assignment.submission.lockedVersion,
+        assignment.score,
+      ),
+    };
+  }
+
+  private toJudgeCompetitionSummary(competition: {
+    id: string;
+    slug: string;
+    title: string;
+    judgingStart: Date;
+    judgingEnd: Date;
+  }): JudgeCompetitionSummaryResponse {
+    return {
+      id: competition.id,
+      slug: competition.slug,
+      title: competition.title,
+      judgingStart: competition.judgingStart.toISOString(),
+      judgingEnd: competition.judgingEnd.toISOString(),
+    };
+  }
+
+  private toJudgeCriterionResponse(criterion: {
+    id: string;
+    name: string;
+    description: string | null;
+    maxScore: number;
+    weightBps: number;
+    sortOrder: number;
+    isRequired: boolean;
+  }): JudgeActiveCriterionResponse {
+    return {
+      id: criterion.id,
+      name: criterion.name,
+      description: criterion.description,
+      maxScore: criterion.maxScore,
+      weightBps: criterion.weightBps,
+      sortOrder: criterion.sortOrder,
+      isRequired: criterion.isRequired,
+    };
+  }
+
+  private toAssignedSubmissionResponse(
+    submissionId: string,
+    assignmentId: string,
+    assignmentStatus: SubmissionJudgeAssignmentStatus,
+    lockedVersion: {
+      id: string;
+      versionNumber: number;
+      title: string;
+      summary: string;
+      description: string | null;
+      externalLinksJson: Prisma.JsonValue;
+      submittedAt: Date;
+      mediaAttachments: Array<{
+        sortOrder: number;
+        mediaAsset: {
+          id: string;
+          resourceType: string;
+          category: string;
+          secureUrl: string | null;
+          thumbnailUrl: string | null;
+          mimeType: string;
+          width: number | null;
+          height: number | null;
+          durationSec: number | null;
+        };
+      }>;
+    },
+    score: {
+      id: string;
+      draftOverallComment: string | null;
+      updatedAt: Date;
+      draftItems: Array<{
+        criterionId: string;
+        rawScore: Prisma.Decimal;
+        comment: string | null;
+      }>;
+      revisions: Array<{
+        id: string;
+        overallComment: string | null;
+        createdAt: Date;
+        criterionScores: Array<{
+          criterionId: string;
+          rawScore: Prisma.Decimal;
+          comment: string | null;
+        }>;
+      }>;
+    } | null,
+  ): JudgeAssignedSubmissionResponse {
+    const finalizedRevision = score?.revisions[0] ?? null;
+    const isFinalized = finalizedRevision !== null;
+    const hasDraft = score !== null && !isFinalized;
+    const scoreStatus: 'NONE' | 'DRAFT' | 'FINALIZED' = isFinalized
+      ? 'FINALIZED'
+      : hasDraft
+        ? 'DRAFT'
+        : 'NONE';
+
+    const mappedScore: JudgeOwnScoreResponse | null = score
+      ? {
+          id: score.id,
+          status: scoreStatus,
+          hasDraft,
+          isFinalized,
+          overallComment: isFinalized
+            ? finalizedRevision.overallComment
+            : score.draftOverallComment,
+          items: isFinalized
+            ? finalizedRevision.criterionScores.map((item) => ({
+                criterionId: item.criterionId,
+                rawScore: Number(item.rawScore),
+                comment: item.comment,
+              }))
+            : score.draftItems.map((item) => ({
+                criterionId: item.criterionId,
+                rawScore: Number(item.rawScore),
+                comment: item.comment,
+              })),
+          updatedAt: (isFinalized ? finalizedRevision.createdAt : score.updatedAt).toISOString(),
+        }
+      : null;
+
+    return {
+      submissionId,
+      assignmentId,
+      assignmentStatus,
+      lockedVersion: {
+        id: lockedVersion.id,
+        versionNumber: lockedVersion.versionNumber,
+        title: lockedVersion.title,
+        summary: lockedVersion.summary,
+        description: lockedVersion.description,
+        externalLinks: Array.isArray(lockedVersion.externalLinksJson)
+          ? lockedVersion.externalLinksJson
+          : [],
+        media: lockedVersion.mediaAttachments.map((att) => ({
+          mediaAssetId: att.mediaAsset.id,
+          sortOrder: att.sortOrder,
+          resourceType: att.mediaAsset.resourceType,
+          category: att.mediaAsset.category,
+          secureUrl: att.mediaAsset.secureUrl,
+          thumbnailUrl: att.mediaAsset.thumbnailUrl,
+          mimeType: att.mediaAsset.mimeType,
+          width: att.mediaAsset.width,
+          height: att.mediaAsset.height,
+          durationSec: att.mediaAsset.durationSec,
+        })),
+        submittedAt: lockedVersion.submittedAt.toISOString(),
+      },
+      scoreStatus,
+      hasDraft,
+      isFinalized,
+      score: mappedScore,
     };
   }
 }

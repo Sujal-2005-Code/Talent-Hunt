@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Put,
   UseGuards,
 } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
@@ -18,9 +19,12 @@ import { CurrentUser, RequirePermissions, RequireRoles } from '../rbac/rbac.deco
 import { RbacGuard } from '../rbac/rbac.guard';
 import {
   CompetitionsJudgingService,
+  type JudgeAssignedSubmissionDetailResponse,
+  type JudgeAssignedSubmissionsListResponse,
   type JudgeConflictDeclarationResponse,
 } from './competitions-judging.service';
 import { DeclareJudgeConflictDto } from './dto/declare-judge-conflict.dto';
+import { UpsertScoreDraftDto } from './dto/upsert-score-draft.dto';
 
 @Controller('competitions/:slug/judging')
 @UseGuards(SessionAuthGuard, RbacGuard)
@@ -48,6 +52,41 @@ export class CompetitionsJudgingController {
     @Param('slug') slug: string,
   ): Promise<ApiSuccessResponse<{ conflicts: JudgeConflictDeclarationResponse[] }>> {
     const data = await this.judgingService.listMyConflicts(user, slug);
+    return createSuccessResponse(data);
+  }
+
+  @Get('submissions')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listAssignedSubmissions(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+  ): Promise<ApiSuccessResponse<JudgeAssignedSubmissionsListResponse>> {
+    const data = await this.judgingService.listAssignedSubmissions(user, slug);
+    return createSuccessResponse(data);
+  }
+
+  @Get('submissions/:submissionId')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async getAssignedSubmission(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Param('submissionId') submissionId: string,
+  ): Promise<ApiSuccessResponse<JudgeAssignedSubmissionDetailResponse>> {
+    const data = await this.judgingService.getAssignedSubmission(user, slug, submissionId);
+    return createSuccessResponse(data);
+  }
+
+  @Put('submissions/:submissionId/score')
+  @UseGuards(OriginCsrfGuard)
+  @RequirePermissions('competition:view_assigned', 'competition:score_assigned')
+  @HttpCode(HttpStatus.OK)
+  async upsertScoreDraft(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Param('submissionId') submissionId: string,
+    @Body() dto: UpsertScoreDraftDto,
+  ): Promise<ApiSuccessResponse<JudgeAssignedSubmissionDetailResponse>> {
+    const data = await this.judgingService.upsertScoreDraft(user, slug, submissionId, dto);
     return createSuccessResponse(data);
   }
 }
