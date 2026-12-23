@@ -701,7 +701,6 @@ export class CompetitionsSubmissionsService {
           slug,
         );
 
-        this.eligibilityService.assertWithinSubmissionWindow(competition, referenceDate);
         await this.eligibilityService.assertUserEligibleForCompetition(
           tx,
           authUser.id,
@@ -724,6 +723,7 @@ export class CompetitionsSubmissionsService {
             description: string | null;
             externalLinks: Prisma.JsonValue;
             currentVersion: number;
+            reopenUntil: Date | null;
           }[]
         >`
           SELECT
@@ -733,7 +733,8 @@ export class CompetitionsSubmissionsService {
             summary,
             description,
             external_links AS "externalLinks",
-            current_version AS "currentVersion"
+            current_version AS "currentVersion",
+            reopen_until AS "reopenUntil"
           FROM competition_submissions
           WHERE registration_id = ${registrationId}
             AND competition_id = ${competition.id}
@@ -750,6 +751,12 @@ export class CompetitionsSubmissionsService {
             'Only DRAFT submissions can be finalized; this submission has already been finalized or locked.',
           );
         }
+
+        this.eligibilityService.assertWithinEffectiveSubmissionWindow(
+          competition,
+          lockedSubmission.reopenUntil,
+          referenceDate,
+        );
 
         const validatedLinks =
           this.validateStoredSubmissionContentForFinalization(lockedSubmission);
@@ -911,8 +918,17 @@ export class CompetitionsSubmissionsService {
             currentVersion: nextVersion,
             submittedById: authUser.id,
             submittedAt: referenceDate,
+            reopenUntil: null,
           },
         });
+
+        const reopenedAuditMetadata = lockedSubmission.reopenUntil
+          ? {
+              reopenedResubmission: true,
+              previousReopenUntil: lockedSubmission.reopenUntil.toISOString(),
+              previousVersion: lockedSubmission.currentVersion,
+            }
+          : {};
 
         await tx.competitionSubmissionAuditLog.create({
           data: {
@@ -928,12 +944,14 @@ export class CompetitionsSubmissionsService {
                   mediaCount: attachedMedia.length,
                   participationType: 'TEAM',
                   teamId,
+                  ...reopenedAuditMetadata,
                 }
               : {
                   versionId: createdVersion.id,
                   versionNumber: nextVersion,
                   mediaCount: attachedMedia.length,
                   participationType: 'INDIVIDUAL',
+                  ...reopenedAuditMetadata,
                 },
           },
         });
