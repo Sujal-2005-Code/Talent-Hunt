@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -50,6 +51,15 @@ export interface SubmissionMediaItemResponse {
   width: number | null;
   height: number | null;
   durationSec: number | null;
+}
+
+export interface LockCompetitionSubmissionsResponse {
+  competitionId: string;
+  lockedCount: number;
+  skippedAlreadyLockedCount: number;
+  unsubmittedDraftCount: number;
+  excludedCount: number;
+  lockedAt: string;
 }
 
 export interface SubmissionVersionMediaSnapshotItem {
@@ -1250,6 +1260,219 @@ export class CompetitionsSubmissionsService {
     });
 
     return { submission };
+  }
+
+  async lockCompetitionSubmissionsByAdmin(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    referenceDate?: Date,
+  ): Promise<LockCompetitionSubmissionsResponse> {
+    const competitionId = rawCompetitionId.trim();
+    if (!ID_FORMAT_REGEX.test(competitionId)) {
+      throw new BadRequestException('Invalid competition identifier.');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Lock Competition row first (canonical lock order)
+      const lockedCompetitions = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: CompetitionStatus;
+          createdById: string;
+          judgingStart: Date;
+        }>
+      >`
+        SELECT
+          id,
+          status,
+          created_by_id AS "createdById",
+          judging_start AS "judgingStart"
+        FROM competitions
+        WHERE id = ${competitionId}
+        FOR UPDATE
+      `;
+
+      const competition = lockedCompetitions[0];
+      if (!competition) {
+        throw new NotFoundException('Competition not found.');
+      }
+
+      const effectiveDate = referenceDate ?? new Date();
+
+      const hasManageAll = authUser.permissions.includes('competition:manage_all');
+      if (!hasManageAll && competition.createdById !== authUser.id) {
+        throw new ForbiddenException(
+          'You do not have permission to lock submissions for this competition.',
+        );
+      }
+
+      if (competition.status !== CompetitionStatus.PUBLISHED) {
+        throw new ConflictException(
+          `Only PUBLISHED competitions can have submissions locked (current status: ${competition.status}).`,
+        );
+      }
+
+      if (effectiveDate.getTime() < competition.judgingStart.getTime()) {
+        throw new ConflictException(
+          'Submissions cannot be locked before competition judgingStart.',
+        );
+      }
+
+      // 2. Lock CompetitionTeam rows in deterministic ID order
+      const lockedTeams = await tx.$queryRaw<Array<{ id: string; status: CompetitionTeamStatus }>>`
+        SELECT id, status
+        FROM competition_teams
+        WHERE competition_id = ${competition.id}
+        ORDER BY id ASC
+        FOR UPDATE
+      `;
+      const teamStatusById = new Map<string, CompetitionTeamStatus>(
+        lockedTeams.map((team) => [team.id, team.status]),
+      );
+
+      // 3. Lock CompetitionRegistration rows in deterministic ID order
+      const lockedRegistrations = await tx.$queryRaw<
+        Array<{
+          id: string;
+          registrationType: CompetitionRegistrationType;
+          teamId: string | null;
+          status: CompetitionRegistrationStatus;
+        }>
+      >`
+        SELECT
+          id,
+          registration_type AS "registrationType",
+          team_id AS "teamId",
+          status
+        FROM competition_registrations
+        WHERE competition_id = ${competition.id}
+        ORDER BY id ASC
+        FOR UPDATE
+      `;
+      const registrationById = new Map(lockedRegistrations.map((reg) => [reg.id, reg]));
+
+      // 4. Lock CompetitionSubmission rows in deterministic ID order
+      const lockedSubmissions = await tx.$queryRaw<
+        Array<{
+          id: string;
+          registrationId: string;
+          status: CompetitionSubmissionStatus;
+          currentVersion: number;
+        }>
+      >`
+        SELECT
+          id,
+          registration_id AS "registrationId",
+          status,
+          current_version AS "currentVersion"
+        FROM competition_submissions
+        WHERE competition_id = ${competition.id}
+        ORDER BY id ASC
+        FOR UPDATE
+      `;
+
+      let lockedCount = 0;
+      let skippedAlreadyLockedCount = 0;
+      let unsubmittedDraftCount = 0;
+      let excludedCount = 0;
+
+      for (const submission of lockedSubmissions) {
+        const registration = registrationById.get(submission.registrationId);
+        const isRegistrationEligible =
+          registration !== undefined &&
+          registration.status === CompetitionRegistrationStatus.REGISTERED;
+        const isTeamEligible =
+          registration?.registrationType !== CompetitionRegistrationType.TEAM ||
+          (registration.teamId !== null &&
+            teamStatusById.get(registration.teamId) === CompetitionTeamStatus.REGISTERED);
+
+        if (
+          !isRegistrationEligible ||
+          !isTeamEligible ||
+          submission.status === CompetitionSubmissionStatus.DISQUALIFIED
+        ) {
+          excludedCount += 1;
+          continue;
+        }
+
+        if (submission.status === CompetitionSubmissionStatus.LOCKED) {
+          skippedAlreadyLockedCount += 1;
+          continue;
+        }
+
+        if (submission.status === CompetitionSubmissionStatus.DRAFT) {
+          unsubmittedDraftCount += 1;
+          continue;
+        }
+
+        if (submission.status !== CompetitionSubmissionStatus.SUBMITTED) {
+          throw new InternalServerErrorException(
+            `Unexpected submission status ${submission.status} during locking.`,
+          );
+        }
+
+        if (submission.currentVersion < 1) {
+          throw new InternalServerErrorException(
+            `Submission integrity error: submission ${submission.id} has invalid currentVersion ${submission.currentVersion}.`,
+          );
+        }
+
+        const matchingVersion = await tx.competitionSubmissionVersion.findUnique({
+          where: {
+            submissionId_versionNumber: {
+              submissionId: submission.id,
+              versionNumber: submission.currentVersion,
+            },
+          },
+          select: { id: true, versionNumber: true },
+        });
+
+        if (!matchingVersion) {
+          throw new InternalServerErrorException(
+            `Submission integrity error: immutable version ${submission.currentVersion} not found for submission ${submission.id}.`,
+          );
+        }
+
+        await tx.competitionSubmission.update({
+          where: { id: submission.id },
+          data: {
+            status: CompetitionSubmissionStatus.LOCKED,
+            lockedAt: effectiveDate,
+            lockedById: authUser.id,
+            lockedVersionId: matchingVersion.id,
+            reopenUntil: null,
+          },
+        });
+
+        await tx.competitionSubmissionAuditLog.create({
+          data: {
+            submissionId: submission.id,
+            actorUserId: authUser.id,
+            action: CompetitionSubmissionAuditAction.LOCKED,
+            previousStatus: CompetitionSubmissionStatus.SUBMITTED,
+            newStatus: CompetitionSubmissionStatus.LOCKED,
+            metadata: {
+              previousStatus: CompetitionSubmissionStatus.SUBMITTED,
+              lockedVersionId: matchingVersion.id,
+              lockedVersionNumber: matchingVersion.versionNumber,
+              lockedAt: effectiveDate.toISOString(),
+              adminUserId: authUser.id,
+            },
+          },
+        });
+
+        lockedCount += 1;
+      }
+
+      return {
+        competitionId: competition.id,
+        lockedCount,
+        skippedAlreadyLockedCount,
+        unsubmittedDraftCount,
+        excludedCount,
+        lockedAt: effectiveDate.toISOString(),
+      };
+    });
   }
 
   async detachSubmissionMedia(

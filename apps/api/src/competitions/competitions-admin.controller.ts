@@ -24,6 +24,7 @@ import {
 } from './competitions-admin.service';
 import {
   CompetitionsSubmissionsService,
+  type LockCompetitionSubmissionsResponse,
   type SubmissionDraftResponse,
 } from './competitions-submissions.service';
 import { CancelCompetitionDto } from './dto/cancel-competition.dto';
@@ -115,6 +116,20 @@ export class CompetitionsAdminController {
     @Body() dto: CancelCompetitionDto,
   ): Promise<ApiSuccessResponse<{ competition: AdminCompetitionResponse }>> {
     const data = await this.competitionsAdminService.cancelCompetition(user, id, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/submissions/lock')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async lockCompetitionSubmissions(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+  ): Promise<ApiSuccessResponse<LockCompetitionSubmissionsResponse>> {
+    const data = await this.submissionsService.lockCompetitionSubmissionsByAdmin(
+      user,
+      competitionId,
+    );
     return createSuccessResponse(data);
   }
 
