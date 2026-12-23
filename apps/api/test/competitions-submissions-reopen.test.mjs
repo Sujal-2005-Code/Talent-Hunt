@@ -645,7 +645,13 @@ test('Admin submission reopening lifecycle, ownership, integrity, and concurrenc
     // LOCKED & DISQUALIFIED submissions rejected (409)
     await prisma.competitionSubmission.update({
       where: { id: subSolo.id },
-      data: { status: CompetitionSubmissionStatus.LOCKED, lockedAt: new Date() },
+      data: {
+        status: CompetitionSubmissionStatus.LOCKED,
+        currentVersion: verSolo.versionNumber,
+        lockedAt: new Date(),
+        lockedVersionId: verSolo.id,
+        lockedById: null,
+      },
     });
     await assert.rejects(
       () =>

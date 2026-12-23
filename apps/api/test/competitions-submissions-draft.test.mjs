@@ -762,7 +762,6 @@ test('Individual competition submission draft creation, retrieval, concurrency, 
     // 19. SUBMITTED, LOCKED, and DISQUALIFIED submissions cannot be updated
     for (const blockedStatus of [
       CompetitionSubmissionStatus.SUBMITTED,
-      CompetitionSubmissionStatus.LOCKED,
       CompetitionSubmissionStatus.DISQUALIFIED,
     ]) {
       await prisma.competitionSubmission.update({
@@ -784,6 +783,35 @@ test('Individual competition submission draft creation, retrieval, concurrency, 
         ConflictException,
       );
     }
+
+    const lockedVersion = await prisma.competitionSubmissionVersion.create({
+      data: {
+        submissionId: user2Final.id,
+        versionNumber: 1,
+        title: user2Final.title,
+        summary: user2Final.summary,
+        description: user2Final.description,
+        externalLinksJson: user2Final.externalLinks,
+        mediaSnapshotJson: [],
+        submittedByUserId: user2.id,
+        submittedAt: fixedNow,
+      },
+    });
+    await prisma.competitionSubmission.update({
+      where: { id: user2Final.id },
+      data: {
+        status: CompetitionSubmissionStatus.LOCKED,
+        currentVersion: 1,
+        lockedAt: fixedNow,
+        lockedVersionId: lockedVersion.id,
+        lockedById: null,
+      },
+    });
+    await assert.rejects(
+      () =>
+        service.updateIndividualDraft(user2, compOpen.slug, { title: 'Blocked LOCKED' }, fixedNow),
+      ConflictException,
+    );
 
     // 24. GET remains read-only after updates
     const beforeFinalGet = await prisma.competitionSubmission.findUnique({

@@ -306,6 +306,7 @@ model User {
   competitionTeamAuditTargets CompetitionTeamAuditLog[]       @relation("CompetitionTeamAuditTarget")
   createdSubmissions          CompetitionSubmission[]         @relation("CompetitionSubmissionCreator")
   submittedSubmissions        CompetitionSubmission[]         @relation("CompetitionSubmissionSubmitter")
+  lockedSubmissions           CompetitionSubmission[]         @relation("CompetitionSubmissionLocker")
   disqualifiedSubmissions     CompetitionSubmission[]         @relation("CompetitionSubmissionDisqualifier")
   submittedSubmissionVersions CompetitionSubmissionVersion[]  @relation("CompetitionSubmissionVersionSubmitter")
   submissionAuditLogs         CompetitionSubmissionAuditLog[] @relation("CompetitionSubmissionAuditActor")
@@ -1011,6 +1012,8 @@ model CompetitionSubmission {
   registrationId         String                      @unique @map("registration_id")
   createdById            String                      @map("created_by_id")
   submittedById          String?                     @map("submitted_by_id")
+  lockedById             String?                     @map("locked_by_id")
+  lockedVersionId        String?                     @unique @map("locked_version_id")
   disqualifiedById       String?                     @map("disqualified_by_id")
   status                 CompetitionSubmissionStatus @default(DRAFT)
   title                  String                      @db.VarChar(160)
@@ -1030,15 +1033,19 @@ model CompetitionSubmission {
   registration   CompetitionRegistration         @relation(fields: [registrationId, competitionId], references: [id, competitionId], onDelete: Restrict)
   createdBy      User                            @relation("CompetitionSubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
   submittedBy    User?                           @relation("CompetitionSubmissionSubmitter", fields: [submittedById], references: [id], onDelete: SetNull)
+  lockedBy       User?                           @relation("CompetitionSubmissionLocker", fields: [lockedById], references: [id], onDelete: SetNull)
+  lockedVersion  CompetitionSubmissionVersion?   @relation("LockedSubmissionVersion", fields: [lockedVersionId, id], references: [id, submissionId], onDelete: Restrict)
   disqualifiedBy User?                           @relation("CompetitionSubmissionDisqualifier", fields: [disqualifiedById], references: [id], onDelete: SetNull)
   media          CompetitionSubmissionMedia[]
-  versions       CompetitionSubmissionVersion[]
+  versions       CompetitionSubmissionVersion[]  @relation("SubmissionVersions")
   auditLogs      CompetitionSubmissionAuditLog[]
 
   @@unique([registrationId, competitionId])
+  @@unique([lockedVersionId, id])
   @@index([competitionId, status, submittedAt])
   @@index([createdById])
   @@index([submittedById])
+  @@index([lockedById])
   @@index([disqualifiedById])
   @@map("competition_submissions")
 }
@@ -1072,10 +1079,12 @@ model CompetitionSubmissionVersion {
   mediaSnapshotJson Json     @map("media_snapshot_json")
   submittedAt       DateTime @default(now()) @map("submitted_at")
 
-  submission       CompetitionSubmission               @relation(fields: [submissionId], references: [id], onDelete: Cascade)
-  submittedBy      User?                               @relation("CompetitionSubmissionVersionSubmitter", fields: [submittedByUserId], references: [id], onDelete: SetNull)
-  mediaAttachments CompetitionSubmissionVersionMedia[]
+  submission         CompetitionSubmission               @relation("SubmissionVersions", fields: [submissionId], references: [id], onDelete: Cascade)
+  lockedBySubmission CompetitionSubmission?              @relation("LockedSubmissionVersion")
+  submittedBy        User?                               @relation("CompetitionSubmissionVersionSubmitter", fields: [submittedByUserId], references: [id], onDelete: SetNull)
+  mediaAttachments   CompetitionSubmissionVersionMedia[]
 
+  @@unique([id, submissionId])
   @@unique([submissionId, versionNumber])
   @@index([submissionId, submittedAt])
   @@index([submittedByUserId])

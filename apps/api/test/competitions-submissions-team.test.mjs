@@ -654,15 +654,43 @@ test('Team competition submission draft creation, retrieval, updates, media, and
     );
 
     // 20. Submitted/locked/disqualified submissions cannot be updated
+    let lockedTeamVersionId = null;
     for (const blockedStatus of [
       CompetitionSubmissionStatus.SUBMITTED,
       CompetitionSubmissionStatus.LOCKED,
       CompetitionSubmissionStatus.DISQUALIFIED,
     ]) {
+      if (blockedStatus === CompetitionSubmissionStatus.LOCKED) {
+        const currentSubmission = await prisma.competitionSubmission.findUniqueOrThrow({
+          where: { id: createdTeamDraft.data.submission.id },
+        });
+        const lockedVersion = await prisma.competitionSubmissionVersion.create({
+          data: {
+            submissionId: currentSubmission.id,
+            versionNumber: 1,
+            title: currentSubmission.title,
+            summary: currentSubmission.summary,
+            description: currentSubmission.description,
+            externalLinksJson: currentSubmission.externalLinks,
+            mediaSnapshotJson: [],
+            submittedByUserId: leader.id,
+            submittedAt: new Date(),
+          },
+        });
+        lockedTeamVersionId = lockedVersion.id;
+      }
       await prisma.competitionSubmission.update({
         where: { id: createdTeamDraft.data.submission.id },
         data: {
           status: blockedStatus,
+          ...(blockedStatus === CompetitionSubmissionStatus.LOCKED
+            ? {
+                currentVersion: 1,
+                lockedAt: new Date(),
+                lockedVersionId: lockedTeamVersionId,
+                lockedById: null,
+              }
+            : {}),
           disqualifiedAt:
             blockedStatus === CompetitionSubmissionStatus.DISQUALIFIED ? new Date() : null,
         },
