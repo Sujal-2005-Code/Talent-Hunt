@@ -255,7 +255,6 @@ export class CompetitionsSubmissionsService {
         slug,
       );
 
-      this.eligibilityService.assertWithinSubmissionWindow(competition, referenceDate);
       await this.eligibilityService.assertUserEligibleForCompetition(
         tx,
         authUser.id,
@@ -270,9 +269,9 @@ export class CompetitionsSubmissionsService {
       );
 
       const lockedSubmissions = await tx.$queryRaw<
-        { id: string; status: CompetitionSubmissionStatus }[]
+        { id: string; status: CompetitionSubmissionStatus; reopenUntil: Date | null }[]
       >`
-        SELECT id, status
+        SELECT id, status, reopen_until AS "reopenUntil"
         FROM competition_submissions
         WHERE registration_id = ${registrationId}
           AND competition_id = ${competition.id}
@@ -287,6 +286,12 @@ export class CompetitionsSubmissionsService {
       if (lockedSubmission.status !== CompetitionSubmissionStatus.DRAFT) {
         throw new ConflictException('Only DRAFT submissions can be updated.');
       }
+
+      this.eligibilityService.assertWithinEffectiveSubmissionWindow(
+        competition,
+        lockedSubmission.reopenUntil,
+        referenceDate,
+      );
 
       const updated = await tx.competitionSubmission.update({
         where: { id: lockedSubmission.id },
@@ -330,6 +335,13 @@ export class CompetitionsSubmissionsService {
         },
       });
 
+      const reopenMetadata = lockedSubmission.reopenUntil
+        ? {
+            reopenedEdit: true,
+            reopenUntil: lockedSubmission.reopenUntil.toISOString(),
+          }
+        : {};
+
       await tx.competitionSubmissionAuditLog.create({
         data: {
           submissionId: updated.id,
@@ -338,8 +350,8 @@ export class CompetitionsSubmissionsService {
           previousStatus: CompetitionSubmissionStatus.DRAFT,
           newStatus: CompetitionSubmissionStatus.DRAFT,
           metadata: teamId
-            ? { updatedFields, participationType: 'TEAM', teamId }
-            : { updatedFields },
+            ? { updatedFields, participationType: 'TEAM', teamId, ...reopenMetadata }
+            : { updatedFields, ...reopenMetadata },
         },
       });
 
@@ -567,7 +579,6 @@ export class CompetitionsSubmissionsService {
           slug,
         );
 
-        this.eligibilityService.assertWithinSubmissionWindow(competition, referenceDate);
         await this.eligibilityService.assertUserEligibleForCompetition(
           tx,
           authUser.id,
@@ -579,6 +590,12 @@ export class CompetitionsSubmissionsService {
           competition.id,
           authUser.id,
           'ATTACH',
+        );
+
+        this.eligibilityService.assertWithinEffectiveSubmissionWindow(
+          competition,
+          lockedSubmission.reopenUntil,
+          referenceDate,
         );
 
         const existingMedia = await tx.competitionSubmissionMedia.findMany({
@@ -644,6 +661,12 @@ export class CompetitionsSubmissionsService {
             metadata: {
               mediaAssetIds: requestedIds,
               attachmentIds: createdAttachmentIds,
+              ...(lockedSubmission.reopenUntil
+                ? {
+                    reopenedEdit: true,
+                    reopenUntil: lockedSubmission.reopenUntil.toISOString(),
+                  }
+                : {}),
             },
           },
         });
@@ -1228,7 +1251,6 @@ export class CompetitionsSubmissionsService {
         slug,
       );
 
-      this.eligibilityService.assertWithinSubmissionWindow(competition, referenceDate);
       await this.eligibilityService.assertUserEligibleForCompetition(
         tx,
         authUser.id,
@@ -1240,6 +1262,12 @@ export class CompetitionsSubmissionsService {
         competition.id,
         authUser.id,
         'DETACH',
+      );
+
+      this.eligibilityService.assertWithinEffectiveSubmissionWindow(
+        competition,
+        lockedSubmission.reopenUntil,
+        referenceDate,
       );
 
       const target = await tx.competitionSubmissionMedia.findFirst({
@@ -1286,6 +1314,12 @@ export class CompetitionsSubmissionsService {
           metadata: {
             submissionMediaId: target.id,
             mediaAssetId: target.mediaAssetId,
+            ...(lockedSubmission.reopenUntil
+              ? {
+                  reopenedEdit: true,
+                  reopenUntil: lockedSubmission.reopenUntil.toISOString(),
+                }
+              : {}),
           },
         },
       });
@@ -1302,7 +1336,7 @@ export class CompetitionsSubmissionsService {
     competitionId: string,
     userId: string,
     mode: 'ATTACH' | 'DETACH',
-  ): Promise<{ id: string; status: CompetitionSubmissionStatus }> {
+  ): Promise<{ id: string; status: CompetitionSubmissionStatus; reopenUntil: Date | null }> {
     const { registrationId } = await this.lockParticipantRegistrationForUpdate(
       tx,
       competitionId,
@@ -1311,9 +1345,9 @@ export class CompetitionsSubmissionsService {
     );
 
     const lockedSubmissions = await tx.$queryRaw<
-      { id: string; status: CompetitionSubmissionStatus }[]
+      { id: string; status: CompetitionSubmissionStatus; reopenUntil: Date | null }[]
     >`
-      SELECT id, status
+      SELECT id, status, reopen_until AS "reopenUntil"
       FROM competition_submissions
       WHERE registration_id = ${registrationId}
         AND competition_id = ${competitionId}

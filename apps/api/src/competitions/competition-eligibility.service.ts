@@ -34,6 +34,7 @@ export interface LockedCompetitionRow {
   registrationEnd: Date;
   competitionStart: Date;
   submissionEnd: Date;
+  judgingStart: Date;
 }
 
 @Injectable()
@@ -66,7 +67,8 @@ export class CompetitionEligibilityService {
         registration_start AS "registrationStart",
         registration_end AS "registrationEnd",
         competition_start AS "competitionStart",
-        submission_end AS "submissionEnd"
+        submission_end AS "submissionEnd",
+        judging_start AS "judgingStart"
       FROM competitions
       WHERE slug = ${normalizedSlug}
       FOR UPDATE
@@ -111,6 +113,26 @@ export class CompetitionEligibilityService {
 
     if (nowMs >= endMs) {
       throw new ConflictException('Competition submission window has closed.');
+    }
+  }
+
+  assertWithinEffectiveSubmissionWindow(
+    competition: Pick<LockedCompetitionRow, 'competitionStart' | 'submissionEnd' | 'judgingStart'>,
+    reopenUntil: Date | null,
+    now: Date = new Date(),
+  ): void {
+    if (reopenUntil === null) {
+      this.assertWithinSubmissionWindow(competition, now);
+      return;
+    }
+
+    const nowMs = now.getTime();
+    if (nowMs >= reopenUntil.getTime()) {
+      throw new ConflictException('Competition submission reopening window has expired.');
+    }
+
+    if (nowMs >= competition.judgingStart.getTime()) {
+      throw new ConflictException('Competition judging has started; submission editing is closed.');
     }
   }
 
