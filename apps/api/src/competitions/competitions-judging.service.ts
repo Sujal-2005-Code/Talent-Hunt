@@ -18,6 +18,8 @@ import {
   JudgingAuditAction,
   Prisma,
   SubmissionJudgeAssignmentStatus,
+  SubmissionScoreRevisionStatus,
+  SubmissionScoreRevisionType,
   UserRole,
 } from '@prisma/client';
 import type { SessionAuthenticatedUser } from '../auth/session.service';
@@ -147,9 +149,27 @@ export interface JudgeOwnScoreResponse {
   status: 'NONE' | 'DRAFT' | 'FINALIZED';
   hasDraft: boolean;
   isFinalized: boolean;
+  weightedScore: string | null;
+  revisionNumber: number | null;
+  finalizedAt: string | null;
   overallComment: string | null;
   items: JudgeScoreItemResponse[];
   updatedAt: string;
+}
+
+export interface JudgeFinalizedRevisionResponse {
+  id: string;
+  submissionScoreId: string;
+  revisionNumber: number;
+  revisionType: SubmissionScoreRevisionType;
+  status: SubmissionScoreRevisionStatus;
+  weightedScore: string;
+  overallComment: string | null;
+  createdAt: string;
+}
+
+export interface JudgeFinalizeScoreResponse extends JudgeAssignedSubmissionDetailResponse {
+  finalizedRevision: JudgeFinalizedRevisionResponse;
 }
 
 export interface JudgeAssignedSubmissionResponse {
@@ -1539,6 +1559,221 @@ export class CompetitionsJudgingService {
     });
   }
 
+  async finalizeScore(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    rawSubmissionId: string,
+    referenceDate?: Date,
+  ): Promise<JudgeFinalizeScoreResponse> {
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+
+    return this.prisma.$transaction(async (tx) => {
+      const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+        tx,
+        slug,
+      );
+      const effectiveDate = referenceDate ?? new Date();
+      const access = await this.assertJudgeCanAccessSubmission(
+        tx,
+        competition,
+        submissionId,
+        authUser.id,
+        effectiveDate,
+      );
+
+      const lockedScores = await tx.$queryRaw<
+        Array<{
+          id: string;
+          lockedVersionId: string;
+          draftOverallComment: string | null;
+        }>
+      >`
+        SELECT
+          id,
+          locked_version_id AS "lockedVersionId",
+          draft_overall_comment AS "draftOverallComment"
+        FROM submission_scores
+        WHERE assignment_id = ${access.assignmentId}
+        FOR UPDATE
+      `;
+
+      const lockedScore = lockedScores[0];
+      if (!lockedScore) {
+        throw new ConflictException('Score draft not found; save a draft before finalizing.');
+      }
+
+      if (lockedScore.lockedVersionId !== access.lockedVersionId) {
+        throw new ConflictException('Score draft does not match the locked submission version.');
+      }
+
+      const existingRevision = await tx.submissionScoreRevision.findFirst({
+        where: { submissionScoreId: lockedScore.id },
+        select: { id: true },
+      });
+
+      if (existingRevision) {
+        throw new ConflictException('Score has already been finalized.');
+      }
+
+      if (
+        lockedScore.draftOverallComment !== null &&
+        lockedScore.draftOverallComment.length > 2000
+      ) {
+        throw new BadRequestException('Overall comment must not exceed 2000 characters.');
+      }
+
+      const draftItems = await tx.$queryRaw<
+        Array<{
+          id: string;
+          criterionId: string;
+          rawScore: string;
+          comment: string | null;
+        }>
+      >`
+        SELECT
+          id,
+          criterion_id AS "criterionId",
+          raw_score::text AS "rawScore",
+          comment
+        FROM submission_score_draft_items
+        WHERE submission_score_id = ${lockedScore.id}
+        ORDER BY criterion_id ASC
+        FOR UPDATE
+      `;
+
+      const activeCriteria = await tx.evaluationCriterion.findMany({
+        where: { competitionId: competition.id, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+
+      const activeWeightSum = activeCriteria.reduce((sum, c) => sum + c.weightBps, 0);
+      if (activeCriteria.length === 0 || activeWeightSum !== 10000) {
+        throw new ConflictException(
+          'Competition evaluation rubric must have active criteria totaling 10000 basis points.',
+        );
+      }
+
+      const criteriaById = new Map(activeCriteria.map((c) => [c.id, c]));
+      const draftByCriterionId = new Map<
+        string,
+        { id: string; criterionId: string; rawScore: string; comment: string | null }
+      >();
+
+      for (const item of draftItems) {
+        const criterion = criteriaById.get(item.criterionId);
+        if (!criterion) {
+          throw new BadRequestException(
+            `Draft contains inactive or invalid criterion ${item.criterionId}.`,
+          );
+        }
+        const numericScore = Number(item.rawScore);
+        if (
+          !Number.isFinite(numericScore) ||
+          numericScore < 0 ||
+          numericScore > criterion.maxScore
+        ) {
+          throw new BadRequestException(
+            `Draft rawScore for criterion ${item.criterionId} must be between 0 and ${criterion.maxScore}.`,
+          );
+        }
+        draftByCriterionId.set(item.criterionId, item);
+      }
+
+      const missingCriteria = activeCriteria.filter((c) => !draftByCriterionId.has(c.id));
+      if (missingCriteria.length > 0) {
+        throw new BadRequestException(
+          `All active evaluation criteria must be scored before finalizing (missing: ${missingCriteria.map((c) => c.name).join(', ')}).`,
+        );
+      }
+
+      const weightedRows = await tx.$queryRaw<Array<{ weightedScore: string }>>`
+        SELECT ROUND(
+          SUM((d.raw_score::numeric * c.weight_bps::numeric) / (c.max_score::numeric * 100::numeric)),
+          4
+        )::text AS "weightedScore"
+        FROM submission_score_draft_items d
+        INNER JOIN evaluation_criteria c
+          ON c.id = d.criterion_id
+         AND c.competition_id = d.competition_id
+        WHERE d.submission_score_id = ${lockedScore.id}
+          AND c.is_active = true
+      `;
+
+      const weightedScore = weightedRows[0]?.weightedScore;
+      if (!weightedScore) {
+        throw new ConflictException('Failed to calculate weighted score.');
+      }
+
+      const createdRevision = await tx.submissionScoreRevision.create({
+        data: {
+          submissionScoreId: lockedScore.id,
+          competitionId: competition.id,
+          revisionNumber: 1,
+          revisionType: SubmissionScoreRevisionType.JUDGE_FINALIZATION,
+          status: SubmissionScoreRevisionStatus.FINALIZED,
+          previousRevisionId: null,
+          weightedScore,
+          overallComment: lockedScore.draftOverallComment,
+          createdById: authUser.id,
+        },
+      });
+
+      await tx.submissionCriterionScore.createMany({
+        data: activeCriteria.map((criterion) => {
+          const item = draftByCriterionId.get(criterion.id)!;
+          return {
+            revisionId: createdRevision.id,
+            competitionId: competition.id,
+            criterionId: criterion.id,
+            criterionName: criterion.name,
+            criterionMaxScore: criterion.maxScore,
+            criterionWeightBps: criterion.weightBps,
+            rawScore: item.rawScore,
+            comment: item.comment,
+          };
+        }),
+      });
+
+      await tx.submissionJudgeAssignment.update({
+        where: { id: access.assignmentId },
+        data: { status: SubmissionJudgeAssignmentStatus.COMPLETED },
+      });
+
+      await tx.judgingAuditLog.create({
+        data: {
+          competitionId: competition.id,
+          submissionId: access.submissionId,
+          assignmentId: access.assignmentId,
+          submissionScoreId: lockedScore.id,
+          actorUserId: authUser.id,
+          action: JudgingAuditAction.SCORE_FINALIZED,
+          metadata: {
+            revisionId: createdRevision.id,
+            revisionNumber: createdRevision.revisionNumber,
+            lockedVersionId: access.lockedVersionId,
+            weightedScore: createdRevision.weightedScore.toString(),
+            criterionCount: activeCriteria.length,
+          },
+        },
+      });
+
+      const detail = await this.buildAssignedSubmissionDetail(tx, competition, access.assignmentId);
+      return {
+        ...detail,
+        finalizedRevision: {
+          id: createdRevision.id,
+          submissionScoreId: createdRevision.submissionScoreId,
+          revisionNumber: createdRevision.revisionNumber,
+          revisionType: createdRevision.revisionType,
+          status: createdRevision.status,
+          weightedScore: createdRevision.weightedScore.toFixed(4),
+          overallComment: createdRevision.overallComment,
+          createdAt: createdRevision.createdAt.toISOString(),
+        },
+      };
+    });
+  }
+
   /**
    * Authorizes a judge's live access to a locked submission inside a transaction
    * following the canonical lock order. Used by conflict and scoring workflows.
@@ -2189,6 +2424,8 @@ export class CompetitionsJudgingService {
       }>;
       revisions: Array<{
         id: string;
+        revisionNumber: number;
+        weightedScore: Prisma.Decimal;
         overallComment: string | null;
         createdAt: Date;
         criterionScores: Array<{
@@ -2214,6 +2451,9 @@ export class CompetitionsJudgingService {
           status: scoreStatus,
           hasDraft,
           isFinalized,
+          weightedScore: isFinalized ? finalizedRevision.weightedScore.toFixed(4) : null,
+          revisionNumber: isFinalized ? finalizedRevision.revisionNumber : null,
+          finalizedAt: isFinalized ? finalizedRevision.createdAt.toISOString() : null,
           overallComment: isFinalized
             ? finalizedRevision.overallComment
             : score.draftOverallComment,

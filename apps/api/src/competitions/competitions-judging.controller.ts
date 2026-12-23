@@ -22,6 +22,7 @@ import {
   type JudgeAssignedSubmissionDetailResponse,
   type JudgeAssignedSubmissionsListResponse,
   type JudgeConflictDeclarationResponse,
+  type JudgeFinalizeScoreResponse,
 } from './competitions-judging.service';
 import { DeclareJudgeConflictDto } from './dto/declare-judge-conflict.dto';
 import { UpsertScoreDraftDto } from './dto/upsert-score-draft.dto';
@@ -87,6 +88,19 @@ export class CompetitionsJudgingController {
     @Body() dto: UpsertScoreDraftDto,
   ): Promise<ApiSuccessResponse<JudgeAssignedSubmissionDetailResponse>> {
     const data = await this.judgingService.upsertScoreDraft(user, slug, submissionId, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Post('submissions/:submissionId/score/finalize')
+  @UseGuards(OriginCsrfGuard)
+  @RequirePermissions('competition:view_assigned', 'competition:score_assigned')
+  @HttpCode(HttpStatus.OK)
+  async finalizeScore(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Param('submissionId') submissionId: string,
+  ): Promise<ApiSuccessResponse<JudgeFinalizeScoreResponse>> {
+    const data = await this.judgingService.finalizeScore(user, slug, submissionId);
     return createSuccessResponse(data);
   }
 }
