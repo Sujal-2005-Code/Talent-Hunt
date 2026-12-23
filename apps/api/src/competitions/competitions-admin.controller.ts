@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   HttpCode,
@@ -23,15 +24,22 @@ import {
   CompetitionsAdminService,
 } from './competitions-admin.service';
 import {
+  type CompetitionRubricListResponse,
+  type CompetitionRubricMutationResponse,
+  CompetitionsRubricService,
+} from './competitions-rubric.service';
+import {
   CompetitionsSubmissionsService,
   type LockCompetitionSubmissionsResponse,
   type SubmissionDraftResponse,
 } from './competitions-submissions.service';
 import { CancelCompetitionDto } from './dto/cancel-competition.dto';
 import { CreateCompetitionDto } from './dto/create-competition.dto';
+import { CreateEvaluationCriterionDto } from './dto/create-evaluation-criterion.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
 import { ReopenSubmissionDto } from './dto/reopen-submission.dto';
 import { UpdateCompetitionDto } from './dto/update-competition.dto';
+import { UpdateEvaluationCriterionDto } from './dto/update-evaluation-criterion.dto';
 
 @Controller('admin/competitions')
 @UseGuards(SessionAuthGuard, RbacGuard)
@@ -41,6 +49,7 @@ export class CompetitionsAdminController {
   constructor(
     private readonly competitionsAdminService: CompetitionsAdminService,
     private readonly submissionsService: CompetitionsSubmissionsService,
+    private readonly rubricService: CompetitionsRubricService,
   ) {}
 
   @Post()
@@ -148,6 +157,53 @@ export class CompetitionsAdminController {
       submissionId,
       dto,
     );
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/criteria')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.CREATED)
+  async createCriterion(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Body() dto: CreateEvaluationCriterionDto,
+  ): Promise<ApiSuccessResponse<CompetitionRubricMutationResponse>> {
+    const data = await this.rubricService.createCriterion(user, competitionId, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/criteria')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listCriteria(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+  ): Promise<ApiSuccessResponse<CompetitionRubricListResponse>> {
+    const data = await this.rubricService.listCriteria(user, competitionId);
+    return createSuccessResponse(data);
+  }
+
+  @Patch(':competitionId/criteria/:criterionId')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async updateCriterion(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('criterionId') criterionId: string,
+    @Body() dto: UpdateEvaluationCriterionDto,
+  ): Promise<ApiSuccessResponse<CompetitionRubricMutationResponse>> {
+    const data = await this.rubricService.updateCriterion(user, competitionId, criterionId, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Delete(':competitionId/criteria/:criterionId')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async deactivateCriterion(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('criterionId') criterionId: string,
+  ): Promise<ApiSuccessResponse<CompetitionRubricMutationResponse>> {
+    const data = await this.rubricService.deactivateCriterion(user, competitionId, criterionId);
     return createSuccessResponse(data);
   }
 }

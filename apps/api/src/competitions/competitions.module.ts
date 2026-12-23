@@ -10,6 +10,7 @@ import { CompetitionsPublicController } from './competitions-public.controller';
 import { CompetitionsPublicService } from './competitions-public.service';
 import { CompetitionsRegistrationController } from './competitions-registration.controller';
 import { CompetitionsRegistrationService } from './competitions-registration.service';
+import { CompetitionsRubricService } from './competitions-rubric.service';
 import { CompetitionsSubmissionsController } from './competitions-submissions.controller';
 import { CompetitionsSubmissionsService } from './competitions-submissions.service';
 import { CompetitionsTeamsController } from './competitions-teams.controller';
@@ -29,6 +30,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
     CompetitionsPublicService,
     CompetitionEligibilityService,
     CompetitionsRegistrationService,
+    CompetitionsRubricService,
     CompetitionsSubmissionsService,
     CompetitionsTeamsService,
   ],
@@ -37,6 +39,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
     CompetitionsPublicService,
     CompetitionEligibilityService,
     CompetitionsRegistrationService,
+    CompetitionsRubricService,
     CompetitionsSubmissionsService,
     CompetitionsTeamsService,
   ],

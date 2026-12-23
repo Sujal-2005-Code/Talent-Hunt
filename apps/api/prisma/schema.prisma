@@ -309,6 +309,9 @@ enum JudgingAuditAction {
   RUBRIC_CREATED
   RUBRIC_UPDATED
   RUBRIC_EMERGENCY_OVERRIDE
+  CRITERION_CREATED
+  CRITERION_UPDATED
+  CRITERION_DEACTIVATED
   SCORE_FINALIZED
   SCORE_CORRECTED
   JUDGE_RECUSED
@@ -1292,7 +1295,7 @@ model EvaluationCriterion {
   id            String   @id @default(cuid())
   competitionId String   @map("competition_id")
   name          String   @db.VarChar(120)
-  description   String?  @db.VarChar(1000)
+  description   String?  @db.VarChar(2000)
   maxScore      Int      @map("max_score")
   weightBps     Int      @map("weight_bps")
   sortOrder     Int      @default(0) @map("sort_order")
