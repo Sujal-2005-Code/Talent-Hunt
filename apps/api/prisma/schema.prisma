@@ -259,6 +259,63 @@ enum CompetitionSubmissionAuditAction {
   @@map("competition_submission_audit_action")
 }
 
+enum CompetitionJudgeStatus {
+  ACTIVE
+  REMOVED
+
+  @@map("competition_judge_status")
+}
+
+enum SubmissionJudgeAssignmentStatus {
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  REMOVED
+  RECUSED
+
+  @@map("submission_judge_assignment_status")
+}
+
+enum JudgeConflictDeclarationStatus {
+  PENDING_REVIEW
+  CONFIRMED_CONFLICT
+  CLEARED
+
+  @@map("judge_conflict_declaration_status")
+}
+
+enum SubmissionScoreRevisionType {
+  JUDGE_FINALIZATION
+  ADMIN_CORRECTION
+
+  @@map("submission_score_revision_type")
+}
+
+enum SubmissionScoreRevisionStatus {
+  FINALIZED
+  SUPERSEDED
+
+  @@map("submission_score_revision_status")
+}
+
+enum JudgingAuditAction {
+  JUDGE_ADDED
+  JUDGE_REMOVED
+  ASSIGNMENT_CREATED
+  ASSIGNMENT_REMOVED
+  CONFLICT_DECLARED
+  CONFLICT_CONFIRMED
+  CONFLICT_CLEARED
+  RUBRIC_CREATED
+  RUBRIC_UPDATED
+  RUBRIC_EMERGENCY_OVERRIDE
+  SCORE_FINALIZED
+  SCORE_CORRECTED
+  JUDGE_RECUSED
+
+  @@map("judging_audit_action")
+}
+
 model User {
   id              String        @id @default(cuid())
   fullName        String        @map("full_name") @db.VarChar(120)
@@ -310,6 +367,14 @@ model User {
   disqualifiedSubmissions     CompetitionSubmission[]         @relation("CompetitionSubmissionDisqualifier")
   submittedSubmissionVersions CompetitionSubmissionVersion[]  @relation("CompetitionSubmissionVersionSubmitter")
   submissionAuditLogs         CompetitionSubmissionAuditLog[] @relation("CompetitionSubmissionAuditActor")
+  competitionJudges           CompetitionJudge[]              @relation("CompetitionJudgeUser")
+  assignedCompetitionJudges   CompetitionJudge[]              @relation("CompetitionJudgeAssigner")
+  removedCompetitionJudges    CompetitionJudge[]              @relation("CompetitionJudgeRemover")
+  assignedJudgeSubmissions    SubmissionJudgeAssignment[]     @relation("SubmissionJudgeAssignmentAssigner")
+  removedJudgeSubmissions     SubmissionJudgeAssignment[]     @relation("SubmissionJudgeAssignmentRemover")
+  reviewedJudgeConflicts      JudgeConflictDeclaration[]      @relation("JudgeConflictReviewer")
+  createdScoreRevisions       SubmissionScoreRevision[]       @relation("SubmissionScoreRevisionCreator")
+  judgingAuditLogs            JudgingAuditLog[]               @relation("JudgingAuditActor")
 
   @@index([status])
   @@index([createdAt])
@@ -865,16 +930,22 @@ model Competition {
   createdAt          DateTime                     @default(now()) @map("created_at")
   updatedAt          DateTime                     @updatedAt @map("updated_at")
 
-  category       TalentCategory?            @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  bannerMedia    MediaAsset?                @relation(fields: [bannerMediaId], references: [id], onDelete: Restrict)
-  createdBy      User                       @relation("CompetitionCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  publishedBy    User?                      @relation("CompetitionPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
-  cancelledBy    User?                      @relation("CompetitionCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
-  eligibleSkills CompetitionEligibleSkill[]
-  auditLogs      CompetitionAuditLog[]
-  registrations  CompetitionRegistration[]
-  teams          CompetitionTeam[]
-  submissions    CompetitionSubmission[]
+  category           TalentCategory?             @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  bannerMedia        MediaAsset?                 @relation(fields: [bannerMediaId], references: [id], onDelete: Restrict)
+  createdBy          User                        @relation("CompetitionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  publishedBy        User?                       @relation("CompetitionPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
+  cancelledBy        User?                       @relation("CompetitionCanceller", fields: [cancelledById], references: [id], onDelete: SetNull)
+  eligibleSkills     CompetitionEligibleSkill[]
+  auditLogs          CompetitionAuditLog[]
+  registrations      CompetitionRegistration[]
+  teams              CompetitionTeam[]
+  submissions        CompetitionSubmission[]
+  judges             CompetitionJudge[]
+  judgeAssignments   SubmissionJudgeAssignment[]
+  judgeConflicts     JudgeConflictDeclaration[]
+  evaluationCriteria EvaluationCriterion[]
+  submissionScores   SubmissionScore[]
+  judgingAuditLogs   JudgingAuditLog[]
 
   @@index([status, registrationStart])
   @@index([categoryId, status])
@@ -1029,17 +1100,22 @@ model CompetitionSubmission {
   createdAt              DateTime                    @default(now()) @map("created_at")
   updatedAt              DateTime                    @updatedAt @map("updated_at")
 
-  competition    Competition                     @relation(fields: [competitionId], references: [id], onDelete: Restrict)
-  registration   CompetitionRegistration         @relation(fields: [registrationId, competitionId], references: [id, competitionId], onDelete: Restrict)
-  createdBy      User                            @relation("CompetitionSubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  submittedBy    User?                           @relation("CompetitionSubmissionSubmitter", fields: [submittedById], references: [id], onDelete: SetNull)
-  lockedBy       User?                           @relation("CompetitionSubmissionLocker", fields: [lockedById], references: [id], onDelete: SetNull)
-  lockedVersion  CompetitionSubmissionVersion?   @relation("LockedSubmissionVersion", fields: [lockedVersionId, id], references: [id, submissionId], onDelete: Restrict)
-  disqualifiedBy User?                           @relation("CompetitionSubmissionDisqualifier", fields: [disqualifiedById], references: [id], onDelete: SetNull)
-  media          CompetitionSubmissionMedia[]
-  versions       CompetitionSubmissionVersion[]  @relation("SubmissionVersions")
-  auditLogs      CompetitionSubmissionAuditLog[]
+  competition      Competition                     @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  registration     CompetitionRegistration         @relation(fields: [registrationId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  createdBy        User                            @relation("CompetitionSubmissionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  submittedBy      User?                           @relation("CompetitionSubmissionSubmitter", fields: [submittedById], references: [id], onDelete: SetNull)
+  lockedBy         User?                           @relation("CompetitionSubmissionLocker", fields: [lockedById], references: [id], onDelete: SetNull)
+  lockedVersion    CompetitionSubmissionVersion?   @relation("LockedSubmissionVersion", fields: [lockedVersionId, id], references: [id, submissionId], onDelete: Restrict)
+  disqualifiedBy   User?                           @relation("CompetitionSubmissionDisqualifier", fields: [disqualifiedById], references: [id], onDelete: SetNull)
+  media            CompetitionSubmissionMedia[]
+  versions         CompetitionSubmissionVersion[]  @relation("SubmissionVersions")
+  auditLogs        CompetitionSubmissionAuditLog[]
+  judgeAssignments SubmissionJudgeAssignment[]
+  judgeConflicts   JudgeConflictDeclaration[]
+  scores           SubmissionScore[]
+  judgingAuditLogs JudgingAuditLog[]
 
+  @@unique([id, competitionId])
   @@unique([registrationId, competitionId])
   @@unique([lockedVersionId, id])
   @@index([competitionId, status, submittedAt])
@@ -1083,6 +1159,7 @@ model CompetitionSubmissionVersion {
   lockedBySubmission CompetitionSubmission?              @relation("LockedSubmissionVersion")
   submittedBy        User?                               @relation("CompetitionSubmissionVersionSubmitter", fields: [submittedByUserId], references: [id], onDelete: SetNull)
   mediaAttachments   CompetitionSubmissionVersionMedia[]
+  submissionScores   SubmissionScore[]
 
   @@unique([id, submissionId])
   @@unique([submissionId, versionNumber])
@@ -1124,4 +1201,210 @@ model CompetitionSubmissionAuditLog {
   @@index([submissionId, createdAt, id])
   @@index([actorUserId, createdAt])
   @@map("competition_submission_audit_logs")
+}
+
+model CompetitionJudge {
+  id            String                 @id @default(cuid())
+  competitionId String                 @map("competition_id")
+  userId        String                 @map("user_id")
+  status        CompetitionJudgeStatus @default(ACTIVE)
+  assignedById  String?                @map("assigned_by_id")
+  removedAt     DateTime?              @map("removed_at")
+  removedById   String?                @map("removed_by_id")
+  removedReason String?                @map("removed_reason") @db.VarChar(500)
+  createdAt     DateTime               @default(now()) @map("created_at")
+  updatedAt     DateTime               @updatedAt @map("updated_at")
+
+  competition          Competition                 @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  user                 User                        @relation("CompetitionJudgeUser", fields: [userId], references: [id], onDelete: Restrict)
+  assignedBy           User?                       @relation("CompetitionJudgeAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+  removedBy            User?                       @relation("CompetitionJudgeRemover", fields: [removedById], references: [id], onDelete: SetNull)
+  assignments          SubmissionJudgeAssignment[]
+  conflictDeclarations JudgeConflictDeclaration[]
+  scores               SubmissionScore[]
+
+  @@unique([competitionId, userId])
+  @@unique([id, competitionId])
+  @@index([competitionId, status])
+  @@index([userId, status])
+  @@map("competition_judges")
+}
+
+model SubmissionJudgeAssignment {
+  id                 String                          @id @default(cuid())
+  competitionId      String                          @map("competition_id")
+  submissionId       String                          @map("submission_id")
+  competitionJudgeId String                          @map("competition_judge_id")
+  status             SubmissionJudgeAssignmentStatus @default(ASSIGNED)
+  assignedById       String?                         @map("assigned_by_id")
+  removedAt          DateTime?                       @map("removed_at")
+  removedById        String?                         @map("removed_by_id")
+  removedReason      String?                         @map("removed_reason") @db.VarChar(500)
+  createdAt          DateTime                        @default(now()) @map("created_at")
+  updatedAt          DateTime                        @updatedAt @map("updated_at")
+
+  competition          Competition                @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  submission           CompetitionSubmission      @relation(fields: [submissionId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  competitionJudge     CompetitionJudge           @relation(fields: [competitionJudgeId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  assignedBy           User?                      @relation("SubmissionJudgeAssignmentAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+  removedBy            User?                      @relation("SubmissionJudgeAssignmentRemover", fields: [removedById], references: [id], onDelete: SetNull)
+  conflictDeclarations JudgeConflictDeclaration[]
+  score                SubmissionScore?
+  judgingAuditLogs     JudgingAuditLog[]
+
+  @@unique([id, competitionId])
+  @@unique([id, competitionId, submissionId])
+  @@unique([id, competitionId, submissionId, competitionJudgeId], map: "submission_judge_assignments_id_comp_sub_judge_key")
+  @@unique([submissionId, competitionJudgeId])
+  @@index([competitionId, status])
+  @@index([submissionId, status])
+  @@index([competitionJudgeId, status])
+  @@map("submission_judge_assignments")
+}
+
+model JudgeConflictDeclaration {
+  id             String                         @id @default(cuid())
+  competitionId  String                         @map("competition_id")
+  submissionId   String                         @map("submission_id")
+  assignmentId   String                         @map("assignment_id")
+  judgeId        String                         @map("judge_id")
+  reason         String                         @db.VarChar(1000)
+  status         JudgeConflictDeclarationStatus @default(PENDING_REVIEW)
+  reviewedById   String?                        @map("reviewed_by_id")
+  resolutionNote String?                        @map("resolution_note") @db.VarChar(1000)
+  reviewedAt     DateTime?                      @map("reviewed_at")
+  createdAt      DateTime                       @default(now()) @map("created_at")
+  updatedAt      DateTime                       @updatedAt @map("updated_at")
+
+  competition Competition               @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  submission  CompetitionSubmission     @relation(fields: [submissionId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  assignment  SubmissionJudgeAssignment @relation(fields: [assignmentId, competitionId, submissionId], references: [id, competitionId, submissionId], onDelete: Restrict)
+  judge       CompetitionJudge          @relation(fields: [judgeId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  reviewedBy  User?                     @relation("JudgeConflictReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([competitionId, status, createdAt])
+  @@index([assignmentId, status])
+  @@index([judgeId, status])
+  @@map("judge_conflict_declarations")
+}
+
+model EvaluationCriterion {
+  id            String   @id @default(cuid())
+  competitionId String   @map("competition_id")
+  name          String   @db.VarChar(120)
+  description   String?  @db.VarChar(1000)
+  maxScore      Int      @map("max_score")
+  weightBps     Int      @map("weight_bps")
+  sortOrder     Int      @default(0) @map("sort_order")
+  isRequired    Boolean  @default(true) @map("is_required")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  competition     Competition                @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  criterionScores SubmissionCriterionScore[]
+
+  @@unique([id, competitionId])
+  @@index([competitionId, isActive, sortOrder])
+  @@map("evaluation_criteria")
+}
+
+model SubmissionScore {
+  id              String   @id @default(cuid())
+  competitionId   String   @map("competition_id")
+  submissionId    String   @map("submission_id")
+  lockedVersionId String   @map("locked_version_id")
+  assignmentId    String   @unique @map("assignment_id")
+  judgeId         String   @map("judge_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  competition      Competition                  @relation(fields: [competitionId], references: [id], onDelete: Cascade)
+  submission       CompetitionSubmission        @relation(fields: [submissionId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  lockedVersion    CompetitionSubmissionVersion @relation(fields: [lockedVersionId, submissionId], references: [id, submissionId], onDelete: Restrict)
+  assignment       SubmissionJudgeAssignment    @relation(fields: [assignmentId, competitionId, submissionId, judgeId], references: [id, competitionId, submissionId, competitionJudgeId], onDelete: Restrict)
+  judge            CompetitionJudge             @relation(fields: [judgeId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  revisions        SubmissionScoreRevision[]
+  judgingAuditLogs JudgingAuditLog[]
+
+  @@unique([id, competitionId])
+  @@unique([assignmentId, competitionId, submissionId, judgeId], map: "submission_scores_assign_comp_sub_judge_key")
+  @@index([competitionId, submissionId])
+  @@index([judgeId])
+  @@index([lockedVersionId])
+  @@map("submission_scores")
+}
+
+model SubmissionScoreRevision {
+  id                 String                        @id @default(cuid())
+  submissionScoreId  String                        @map("submission_score_id")
+  competitionId      String                        @map("competition_id")
+  revisionNumber     Int                           @map("revision_number")
+  revisionType       SubmissionScoreRevisionType   @map("revision_type")
+  status             SubmissionScoreRevisionStatus @default(FINALIZED)
+  previousRevisionId String?                       @unique @map("previous_revision_id")
+  weightedScore      Decimal                       @map("weighted_score") @db.Decimal(7, 4)
+  overallComment     String?                       @map("overall_comment") @db.VarChar(2000)
+  correctionReason   String?                       @map("correction_reason") @db.VarChar(500)
+  createdById        String?                       @map("created_by_id")
+  createdAt          DateTime                      @default(now()) @map("created_at")
+
+  submissionScore  SubmissionScore            @relation(fields: [submissionScoreId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  previousRevision SubmissionScoreRevision?   @relation("ScoreRevisionChain", fields: [previousRevisionId, submissionScoreId], references: [id, submissionScoreId], onDelete: Restrict)
+  nextRevision     SubmissionScoreRevision?   @relation("ScoreRevisionChain")
+  createdBy        User?                      @relation("SubmissionScoreRevisionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  criterionScores  SubmissionCriterionScore[]
+
+  @@unique([submissionScoreId, revisionNumber])
+  @@unique([id, submissionScoreId])
+  @@unique([id, competitionId])
+  @@unique([previousRevisionId, submissionScoreId])
+  @@index([submissionScoreId, status])
+  @@index([createdById])
+  @@map("submission_score_revisions")
+}
+
+model SubmissionCriterionScore {
+  id                 String   @id @default(cuid())
+  revisionId         String   @map("revision_id")
+  competitionId      String   @map("competition_id")
+  criterionId        String   @map("criterion_id")
+  criterionName      String   @map("criterion_name") @db.VarChar(120)
+  criterionMaxScore  Int      @map("criterion_max_score")
+  criterionWeightBps Int      @map("criterion_weight_bps")
+  rawScore           Decimal  @map("raw_score") @db.Decimal(6, 2)
+  comment            String?  @db.VarChar(1000)
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  revision  SubmissionScoreRevision @relation(fields: [revisionId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  criterion EvaluationCriterion     @relation(fields: [criterionId, competitionId], references: [id, competitionId], onDelete: Restrict)
+
+  @@unique([revisionId, criterionId])
+  @@index([criterionId])
+  @@index([competitionId])
+  @@map("submission_criterion_scores")
+}
+
+model JudgingAuditLog {
+  id                String             @id @default(cuid())
+  competitionId     String             @map("competition_id")
+  submissionId      String?            @map("submission_id")
+  assignmentId      String?            @map("assignment_id")
+  submissionScoreId String?            @map("submission_score_id")
+  actorUserId       String?            @map("actor_user_id")
+  action            JudgingAuditAction
+  reason            String?            @db.VarChar(500)
+  metadata          Json?
+  createdAt         DateTime           @default(now()) @map("created_at")
+
+  competition     Competition                @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  submission      CompetitionSubmission?     @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+  assignment      SubmissionJudgeAssignment? @relation(fields: [assignmentId], references: [id], onDelete: SetNull)
+  submissionScore SubmissionScore?           @relation(fields: [submissionScoreId], references: [id], onDelete: SetNull)
+  actorUser       User?                      @relation("JudgingAuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([competitionId, createdAt, id])
+  @@index([submissionId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@map("judging_audit_logs")
 }
