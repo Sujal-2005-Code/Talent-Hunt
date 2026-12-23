@@ -35,6 +35,7 @@ export interface LockedCompetitionRow {
   competitionStart: Date;
   submissionEnd: Date;
   judgingStart: Date;
+  judgingEnd: Date;
 }
 
 @Injectable()
@@ -68,7 +69,8 @@ export class CompetitionEligibilityService {
         registration_end AS "registrationEnd",
         competition_start AS "competitionStart",
         submission_end AS "submissionEnd",
-        judging_start AS "judgingStart"
+        judging_start AS "judgingStart",
+        judging_end AS "judgingEnd"
       FROM competitions
       WHERE slug = ${normalizedSlug}
       FOR UPDATE

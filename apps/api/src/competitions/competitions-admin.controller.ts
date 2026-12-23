@@ -24,6 +24,12 @@ import {
   CompetitionsAdminService,
 } from './competitions-admin.service';
 import {
+  type CompetitionJudgeResponse,
+  CompetitionsJudgingService,
+  type JudgeConflictDeclarationResponse,
+  type SubmissionAssignmentMutationResponse,
+} from './competitions-judging.service';
+import {
   type CompetitionRubricListResponse,
   type CompetitionRubricMutationResponse,
   CompetitionsRubricService,
@@ -33,11 +39,16 @@ import {
   type LockCompetitionSubmissionsResponse,
   type SubmissionDraftResponse,
 } from './competitions-submissions.service';
+import { AddCompetitionJudgeDto } from './dto/add-competition-judge.dto';
+import { AssignSubmissionJudgeDto } from './dto/assign-submission-judge.dto';
 import { CancelCompetitionDto } from './dto/cancel-competition.dto';
 import { CreateCompetitionDto } from './dto/create-competition.dto';
 import { CreateEvaluationCriterionDto } from './dto/create-evaluation-criterion.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
+import { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
+import { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
 import { ReopenSubmissionDto } from './dto/reopen-submission.dto';
+import { ResolveJudgeConflictDto } from './dto/resolve-judge-conflict.dto';
 import { UpdateCompetitionDto } from './dto/update-competition.dto';
 import { UpdateEvaluationCriterionDto } from './dto/update-evaluation-criterion.dto';
 
@@ -50,6 +61,7 @@ export class CompetitionsAdminController {
     private readonly competitionsAdminService: CompetitionsAdminService,
     private readonly submissionsService: CompetitionsSubmissionsService,
     private readonly rubricService: CompetitionsRubricService,
+    private readonly judgingService: CompetitionsJudgingService,
   ) {}
 
   @Post()
@@ -204,6 +216,113 @@ export class CompetitionsAdminController {
     @Param('criterionId') criterionId: string,
   ): Promise<ApiSuccessResponse<CompetitionRubricMutationResponse>> {
     const data = await this.rubricService.deactivateCriterion(user, competitionId, criterionId);
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/judges')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.CREATED)
+  async addJudge(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Body() dto: AddCompetitionJudgeDto,
+  ): Promise<ApiSuccessResponse<{ judge: CompetitionJudgeResponse }>> {
+    const data = await this.judgingService.addCompetitionJudge(user, competitionId, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/judges')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listJudges(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+  ): Promise<ApiSuccessResponse<{ judges: CompetitionJudgeResponse[] }>> {
+    const data = await this.judgingService.listCompetitionJudges(user, competitionId);
+    return createSuccessResponse(data);
+  }
+
+  @Delete(':competitionId/judges/:judgeUserId')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async removeJudge(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('judgeUserId') judgeUserId: string,
+    @Body() dto?: RemoveCompetitionJudgeDto,
+  ): Promise<ApiSuccessResponse<{ judge: CompetitionJudgeResponse }>> {
+    const data = await this.judgingService.removeCompetitionJudge(
+      user,
+      competitionId,
+      judgeUserId,
+      dto ?? {},
+    );
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/submissions/:submissionId/judges')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.CREATED)
+  async assignSubmissionJudge(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('submissionId') submissionId: string,
+    @Body() dto: AssignSubmissionJudgeDto,
+  ): Promise<ApiSuccessResponse<SubmissionAssignmentMutationResponse>> {
+    const data = await this.judgingService.assignJudgeToSubmission(
+      user,
+      competitionId,
+      submissionId,
+      dto,
+    );
+    return createSuccessResponse(data);
+  }
+
+  @Delete(':competitionId/submissions/:submissionId/judges/:judgeUserId')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async removeSubmissionJudge(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('submissionId') submissionId: string,
+    @Param('judgeUserId') judgeUserId: string,
+    @Body() dto?: RemoveSubmissionJudgeDto,
+  ): Promise<ApiSuccessResponse<SubmissionAssignmentMutationResponse>> {
+    const data = await this.judgingService.removeSubmissionJudge(
+      user,
+      competitionId,
+      submissionId,
+      judgeUserId,
+      dto ?? {},
+    );
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/judging/conflicts')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listJudgingConflicts(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+  ): Promise<ApiSuccessResponse<{ conflicts: JudgeConflictDeclarationResponse[] }>> {
+    const data = await this.judgingService.listCompetitionConflicts(user, competitionId);
+    return createSuccessResponse(data);
+  }
+
+  @Patch(':competitionId/judging/conflicts/:conflictId')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async resolveJudgingConflict(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('conflictId') conflictId: string,
+    @Body() dto: ResolveJudgeConflictDto,
+  ): Promise<
+    ApiSuccessResponse<{
+      conflict: JudgeConflictDeclarationResponse;
+      assignmentStatus: string;
+      accessRestored: boolean;
+    }>
+  > {
+    const data = await this.judgingService.resolveConflict(user, competitionId, conflictId, dto);
     return createSuccessResponse(data);
   }
 }

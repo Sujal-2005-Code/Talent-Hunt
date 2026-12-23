@@ -1,0 +1,1532 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  AccountStatus,
+  CompetitionJudgeStatus,
+  CompetitionRegistrationStatus,
+  CompetitionRegistrationType,
+  CompetitionStatus,
+  CompetitionSubmissionStatus,
+  CompetitionTeamMemberStatus,
+  CompetitionTeamStatus,
+  JudgeConflictDeclarationStatus,
+  JudgingAuditAction,
+  Prisma,
+  SubmissionJudgeAssignmentStatus,
+  UserRole,
+} from '@prisma/client';
+import type { SessionAuthenticatedUser } from '../auth/session.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { CompetitionEligibilityService } from './competition-eligibility.service';
+import type { AddCompetitionJudgeDto } from './dto/add-competition-judge.dto';
+import type { AssignSubmissionJudgeDto } from './dto/assign-submission-judge.dto';
+import type { DeclareJudgeConflictDto } from './dto/declare-judge-conflict.dto';
+import type { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
+import type { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
+import type { ResolveJudgeConflictDto } from './dto/resolve-judge-conflict.dto';
+
+const ID_FORMAT_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+export const MINIMUM_JUDGES_PER_SUBMISSION = 2;
+
+const ACTIVE_ASSIGNMENT_STATUSES: readonly SubmissionJudgeAssignmentStatus[] = [
+  SubmissionJudgeAssignmentStatus.ASSIGNED,
+  SubmissionJudgeAssignmentStatus.IN_PROGRESS,
+  SubmissionJudgeAssignmentStatus.COMPLETED,
+];
+
+export interface CompetitionJudgeResponse {
+  id: string;
+  competitionId: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  status: CompetitionJudgeStatus;
+  assignedById: string | null;
+  removedAt: string | null;
+  removedById: string | null;
+  removedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubmissionJudgeAssignmentResponse {
+  id: string;
+  competitionId: string;
+  submissionId: string;
+  competitionJudgeId: string;
+  judgeUserId: string;
+  status: SubmissionJudgeAssignmentStatus;
+  assignedById: string | null;
+  removedAt: string | null;
+  removedById: string | null;
+  removedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubmissionAssignmentMutationResponse {
+  assignment: SubmissionJudgeAssignmentResponse;
+  replacementAssignment?: SubmissionJudgeAssignmentResponse;
+  activeJudgeCount: number;
+  minimumRequiredJudges: number;
+  meetsMinimumJudges: boolean;
+}
+
+export interface JudgeConflictDeclarationResponse {
+  id: string;
+  competitionId: string;
+  submissionId: string;
+  assignmentId: string;
+  judgeId: string;
+  judgeUserId: string;
+  reason: string;
+  status: JudgeConflictDeclarationStatus;
+  reviewedById: string | null;
+  resolutionNote: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+@Injectable()
+export class CompetitionsJudgingService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly eligibilityService: CompetitionEligibilityService,
+  ) {}
+
+  async addCompetitionJudge(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    dto: AddCompetitionJudgeDto,
+  ): Promise<{ judge: CompetitionJudgeResponse }> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+
+    return this.prisma.$transaction(async (tx) => {
+      const competition = await this.lockCompetitionAndAuthorizeAdmin(tx, authUser, competitionId);
+
+      if (
+        competition.status !== CompetitionStatus.DRAFT &&
+        competition.status !== CompetitionStatus.PUBLISHED
+      ) {
+        throw new ConflictException(
+          `Judges cannot be added when competition status is ${competition.status}.`,
+        );
+      }
+
+      const targetUser = await tx.user.findUnique({
+        where: { id: dto.userId },
+        select: {
+          id: true,
+          fullName: true,
+          email: true,
+          status: true,
+          emailVerified: true,
+          role: true,
+          userRoles: {
+            select: {
+              role: { select: { name: true } },
+            },
+          },
+        },
+      });
+
+      if (!targetUser) {
+        throw new NotFoundException('Target judge user not found.');
+      }
+
+      const hasJudgeRole =
+        targetUser.role === UserRole.JUDGE ||
+        targetUser.userRoles.some((entry) => entry.role.name === UserRole.JUDGE);
+
+      if (!hasJudgeRole) {
+        throw new BadRequestException('Only users holding the JUDGE role can be added.');
+      }
+
+      if (targetUser.status !== AccountStatus.ACTIVE || !targetUser.emailVerified) {
+        throw new ConflictException('Judge account must be ACTIVE and email-verified.');
+      }
+
+      const existing = await tx.competitionJudge.findUnique({
+        where: {
+          competitionId_userId: {
+            competitionId: competition.id,
+            userId: targetUser.id,
+          },
+        },
+      });
+
+      if (existing) {
+        if (existing.status === CompetitionJudgeStatus.ACTIVE) {
+          throw new ConflictException('User is already an active judge in this competition.');
+        }
+        throw new ConflictException(
+          'Removed judge cannot be reactivated; historical judge membership is preserved.',
+        );
+      }
+
+      const created = await tx.competitionJudge.create({
+        data: {
+          competitionId: competition.id,
+          userId: targetUser.id,
+          status: CompetitionJudgeStatus.ACTIVE,
+          assignedById: authUser.id,
+        },
+        include: {
+          user: { select: { fullName: true, email: true } },
+        },
+      });
+
+      await tx.judgingAuditLog.create({
+        data: {
+          competitionId: competition.id,
+          actorUserId: authUser.id,
+          action: JudgingAuditAction.JUDGE_ADDED,
+          metadata: {
+            competitionJudgeId: created.id,
+            judgeUserId: targetUser.id,
+          },
+        },
+      });
+
+      return { judge: this.toJudgeResponse(created) };
+    });
+  }
+
+  async listCompetitionJudges(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+  ): Promise<{ judges: CompetitionJudgeResponse[] }> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+
+    const competition = await this.prisma.competition.findUnique({
+      where: { id: competitionId },
+      select: { id: true, createdById: true },
+    });
+
+    if (!competition) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    this.assertCanManageCompetition(authUser, competition.createdById);
+
+    const judges = await this.prisma.competitionJudge.findMany({
+      where: { competitionId: competition.id },
+      include: { user: { select: { fullName: true, email: true } } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+
+    return { judges: judges.map((judge) => this.toJudgeResponse(judge)) };
+  }
+
+  async removeCompetitionJudge(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawJudgeUserId: string,
+    dto: RemoveCompetitionJudgeDto = {},
+    referenceDate?: Date,
+  ): Promise<{ judge: CompetitionJudgeResponse }> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+    const judgeUserId = this.validateId(rawJudgeUserId, 'judgeUserId');
+
+    return this.prisma.$transaction(async (tx) => {
+      const competition = await this.lockCompetitionAndAuthorizeAdmin(tx, authUser, competitionId);
+      const effectiveDate = referenceDate ?? new Date();
+
+      const lockedJudges = await tx.$queryRaw<
+        Array<{ id: string; status: CompetitionJudgeStatus }>
+      >`
+        SELECT id, status
+        FROM competition_judges
+        WHERE competition_id = ${competition.id}
+          AND user_id = ${judgeUserId}
+        FOR UPDATE
+      `;
+
+      const judgeRow = lockedJudges[0];
+      if (!judgeRow) {
+        throw new NotFoundException('Competition judge not found.');
+      }
+
+      if (judgeRow.status === CompetitionJudgeStatus.REMOVED) {
+        throw new ConflictException('Competition judge is already removed.');
+      }
+
+      // Lock all assignments for this judge in deterministic ID order
+      const judgeAssignments = await tx.$queryRaw<
+        Array<{
+          id: string;
+          submissionId: string;
+          status: SubmissionJudgeAssignmentStatus;
+        }>
+      >`
+        SELECT id, submission_id AS "submissionId", status
+        FROM submission_judge_assignments
+        WHERE competition_id = ${competition.id}
+          AND competition_judge_id = ${judgeRow.id}
+        ORDER BY id ASC
+        FOR UPDATE
+      `;
+
+      const activeAssignments = judgeAssignments.filter((a) =>
+        ACTIVE_ASSIGNMENT_STATUSES.includes(a.status),
+      );
+
+      for (const activeAssignment of activeAssignments) {
+        const submissionAssignments = await tx.$queryRaw<
+          Array<{ id: string; status: SubmissionJudgeAssignmentStatus }>
+        >`
+          SELECT id, status
+          FROM submission_judge_assignments
+          WHERE competition_id = ${competition.id}
+            AND submission_id = ${activeAssignment.submissionId}
+          ORDER BY id ASC
+          FOR UPDATE
+        `;
+        const activeCount = submissionAssignments.filter((item) =>
+          ACTIVE_ASSIGNMENT_STATUSES.includes(item.status),
+        ).length;
+
+        if (activeCount <= MINIMUM_JUDGES_PER_SUBMISSION) {
+          throw new ConflictException(
+            'Cannot remove judge from pool while required to maintain minimum 2 active judges on assigned submissions.',
+          );
+        }
+      }
+
+      for (const activeAssignment of activeAssignments) {
+        await tx.submissionJudgeAssignment.update({
+          where: { id: activeAssignment.id },
+          data: {
+            status: SubmissionJudgeAssignmentStatus.REMOVED,
+            removedAt: effectiveDate,
+            removedById: authUser.id,
+            removedReason: dto.reason ?? 'Removed via competition judge pool removal',
+          },
+        });
+
+        await tx.judgingAuditLog.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: activeAssignment.submissionId,
+            assignmentId: activeAssignment.id,
+            actorUserId: authUser.id,
+            action: JudgingAuditAction.ASSIGNMENT_REMOVED,
+            reason: dto.reason ?? 'Removed via competition judge pool removal',
+            metadata: {
+              competitionJudgeId: judgeRow.id,
+              judgeUserId,
+              viaPoolRemoval: true,
+              afterJudgingEnd: effectiveDate.getTime() >= competition.judgingEnd.getTime(),
+            },
+          },
+        });
+      }
+
+      const updated = await tx.competitionJudge.update({
+        where: { id: judgeRow.id },
+        data: {
+          status: CompetitionJudgeStatus.REMOVED,
+          removedAt: effectiveDate,
+          removedById: authUser.id,
+          removedReason: dto.reason ?? null,
+        },
+        include: { user: { select: { fullName: true, email: true } } },
+      });
+
+      await tx.judgingAuditLog.create({
+        data: {
+          competitionId: competition.id,
+          actorUserId: authUser.id,
+          action: JudgingAuditAction.JUDGE_REMOVED,
+          reason: dto.reason ?? null,
+          metadata: {
+            competitionJudgeId: updated.id,
+            judgeUserId,
+            removedAssignmentCount: activeAssignments.length,
+          },
+        },
+      });
+
+      return { judge: this.toJudgeResponse(updated) };
+    });
+  }
+
+  async assignJudgeToSubmission(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawSubmissionId: string,
+    dto: AssignSubmissionJudgeDto,
+    referenceDate?: Date,
+  ): Promise<SubmissionAssignmentMutationResponse> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const competition = await this.lockCompetitionAndAuthorizeAdmin(
+          tx,
+          authUser,
+          competitionId,
+        );
+        const effectiveDate = referenceDate ?? new Date();
+
+        if (competition.status !== CompetitionStatus.PUBLISHED) {
+          throw new ConflictException(
+            `Only PUBLISHED competitions can receive judge assignments (current status: ${competition.status}).`,
+          );
+        }
+
+        if (effectiveDate.getTime() < competition.judgingStart.getTime()) {
+          throw new ConflictException('Judges cannot be assigned before judgingStart.');
+        }
+
+        if (effectiveDate.getTime() >= competition.judgingEnd.getTime()) {
+          throw new ConflictException('Cannot assign judges after judgingEnd.');
+        }
+
+        const context = await this.lockSubmissionHierarchy(tx, competition.id, submissionId);
+
+        if (context.submission.status !== CompetitionSubmissionStatus.LOCKED) {
+          throw new ConflictException(
+            `Only LOCKED submissions can receive judge assignments (current status: ${context.submission.status}).`,
+          );
+        }
+
+        const judge = await this.lockActiveEligibleJudge(tx, competition.id, dto.judgeUserId);
+
+        await this.assertNoAutomaticConflict(
+          tx,
+          context.submission,
+          context.registration,
+          context.team,
+          judge.userId,
+        );
+
+        await this.assertNoConfirmedOrPendingConflict(
+          tx,
+          competition.id,
+          context.submission.id,
+          judge.id,
+        );
+
+        const existingAssignments = await tx.$queryRaw<
+          Array<{
+            id: string;
+            competitionJudgeId: string;
+            status: SubmissionJudgeAssignmentStatus;
+          }>
+        >`
+          SELECT id, competition_judge_id AS "competitionJudgeId", status
+          FROM submission_judge_assignments
+          WHERE competition_id = ${competition.id}
+            AND submission_id = ${context.submission.id}
+          ORDER BY id ASC
+          FOR UPDATE
+        `;
+
+        if (existingAssignments.some((a) => a.competitionJudgeId === judge.id)) {
+          throw new ConflictException('This judge has already been assigned to this submission.');
+        }
+
+        const created = await tx.submissionJudgeAssignment.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: context.submission.id,
+            competitionJudgeId: judge.id,
+            status: SubmissionJudgeAssignmentStatus.ASSIGNED,
+            assignedById: authUser.id,
+          },
+          include: {
+            competitionJudge: { select: { userId: true } },
+          },
+        });
+
+        await tx.judgingAuditLog.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: context.submission.id,
+            assignmentId: created.id,
+            actorUserId: authUser.id,
+            action: JudgingAuditAction.ASSIGNMENT_CREATED,
+            metadata: {
+              competitionJudgeId: judge.id,
+              judgeUserId: judge.userId,
+            },
+          },
+        });
+
+        const activeJudgeCount =
+          existingAssignments.filter((a) => ACTIVE_ASSIGNMENT_STATUSES.includes(a.status)).length +
+          1;
+
+        return {
+          assignment: this.toAssignmentResponse(created),
+          activeJudgeCount,
+          minimumRequiredJudges: MINIMUM_JUDGES_PER_SUBMISSION,
+          meetsMinimumJudges: activeJudgeCount >= MINIMUM_JUDGES_PER_SUBMISSION,
+        };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('This judge has already been assigned to this submission.');
+      }
+      throw error;
+    }
+  }
+
+  async removeSubmissionJudge(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawSubmissionId: string,
+    rawJudgeUserId: string,
+    dto: RemoveSubmissionJudgeDto = {},
+    referenceDate?: Date,
+  ): Promise<SubmissionAssignmentMutationResponse> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+    const judgeUserId = this.validateId(rawJudgeUserId, 'judgeUserId');
+
+    if (dto.replacementJudgeUserId && dto.replacementJudgeUserId === judgeUserId) {
+      throw new BadRequestException('Replacement judge must be different from the removed judge.');
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const competition = await this.lockCompetitionAndAuthorizeAdmin(
+          tx,
+          authUser,
+          competitionId,
+        );
+        const effectiveDate = referenceDate ?? new Date();
+        const afterJudgingEnd = effectiveDate.getTime() >= competition.judgingEnd.getTime();
+
+        const context = await this.lockSubmissionHierarchy(tx, competition.id, submissionId);
+
+        const targetJudge = await tx.competitionJudge.findUnique({
+          where: {
+            competitionId_userId: {
+              competitionId: competition.id,
+              userId: judgeUserId,
+            },
+          },
+          select: { id: true, userId: true },
+        });
+
+        if (!targetJudge) {
+          throw new NotFoundException('Competition judge not found.');
+        }
+
+        let replacementJudge: { id: string; userId: string } | null = null;
+        if (dto.replacementJudgeUserId) {
+          if (competition.status !== CompetitionStatus.PUBLISHED) {
+            throw new ConflictException(
+              `Replacement assignments require PUBLISHED competition status (current status: ${competition.status}).`,
+            );
+          }
+          if (context.submission.status !== CompetitionSubmissionStatus.LOCKED) {
+            throw new ConflictException(
+              `Replacement assignments require LOCKED submission status (current status: ${context.submission.status}).`,
+            );
+          }
+          replacementJudge = await this.lockActiveEligibleJudge(
+            tx,
+            competition.id,
+            dto.replacementJudgeUserId,
+          );
+          await this.assertNoAutomaticConflict(
+            tx,
+            context.submission,
+            context.registration,
+            context.team,
+            replacementJudge.userId,
+          );
+          await this.assertNoConfirmedOrPendingConflict(
+            tx,
+            competition.id,
+            context.submission.id,
+            replacementJudge.id,
+          );
+        }
+
+        const existingAssignments = await tx.$queryRaw<
+          Array<{
+            id: string;
+            competitionJudgeId: string;
+            status: SubmissionJudgeAssignmentStatus;
+          }>
+        >`
+          SELECT id, competition_judge_id AS "competitionJudgeId", status
+          FROM submission_judge_assignments
+          WHERE competition_id = ${competition.id}
+            AND submission_id = ${context.submission.id}
+          ORDER BY id ASC
+          FOR UPDATE
+        `;
+
+        const targetAssignment = existingAssignments.find(
+          (a) => a.competitionJudgeId === targetJudge.id,
+        );
+
+        if (!targetAssignment) {
+          throw new NotFoundException('Submission judge assignment not found.');
+        }
+
+        if (!ACTIVE_ASSIGNMENT_STATUSES.includes(targetAssignment.status)) {
+          throw new ConflictException(
+            `Assignment cannot be removed from status ${targetAssignment.status}.`,
+          );
+        }
+
+        const currentActiveCount = existingAssignments.filter((a) =>
+          ACTIVE_ASSIGNMENT_STATUSES.includes(a.status),
+        ).length;
+
+        if (!replacementJudge && currentActiveCount <= MINIMUM_JUDGES_PER_SUBMISSION) {
+          throw new ConflictException(
+            'Cannot remove judge: submission must retain at least 2 active judges unless a replacementJudgeUserId is provided.',
+          );
+        }
+
+        if (
+          replacementJudge &&
+          existingAssignments.some((a) => a.competitionJudgeId === replacementJudge.id)
+        ) {
+          throw new ConflictException(
+            'Replacement judge has already been assigned to this submission.',
+          );
+        }
+
+        const removed = await tx.submissionJudgeAssignment.update({
+          where: { id: targetAssignment.id },
+          data: {
+            status: SubmissionJudgeAssignmentStatus.REMOVED,
+            removedAt: effectiveDate,
+            removedById: authUser.id,
+            removedReason: dto.reason ?? null,
+          },
+          include: {
+            competitionJudge: { select: { userId: true } },
+          },
+        });
+
+        await tx.judgingAuditLog.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: context.submission.id,
+            assignmentId: removed.id,
+            actorUserId: authUser.id,
+            action: JudgingAuditAction.ASSIGNMENT_REMOVED,
+            reason: dto.reason ?? null,
+            metadata: {
+              competitionJudgeId: targetJudge.id,
+              judgeUserId: targetJudge.userId,
+              replacementJudgeUserId: replacementJudge?.userId ?? null,
+              afterJudgingEnd,
+            },
+          },
+        });
+
+        let replacementAssignment: SubmissionJudgeAssignmentResponse | undefined;
+        let finalActiveCount = currentActiveCount - 1;
+
+        if (replacementJudge) {
+          const createdReplacement = await tx.submissionJudgeAssignment.create({
+            data: {
+              competitionId: competition.id,
+              submissionId: context.submission.id,
+              competitionJudgeId: replacementJudge.id,
+              status: SubmissionJudgeAssignmentStatus.ASSIGNED,
+              assignedById: authUser.id,
+            },
+            include: {
+              competitionJudge: { select: { userId: true } },
+            },
+          });
+
+          await tx.judgingAuditLog.create({
+            data: {
+              competitionId: competition.id,
+              submissionId: context.submission.id,
+              assignmentId: createdReplacement.id,
+              actorUserId: authUser.id,
+              action: JudgingAuditAction.ASSIGNMENT_CREATED,
+              reason: dto.reason ?? null,
+              metadata: {
+                competitionJudgeId: replacementJudge.id,
+                judgeUserId: replacementJudge.userId,
+                replacesAssignmentId: removed.id,
+                replacesJudgeUserId: targetJudge.userId,
+                afterJudgingEnd,
+                scoringWindowExtended: false,
+              },
+            },
+          });
+
+          replacementAssignment = this.toAssignmentResponse(createdReplacement);
+          finalActiveCount += 1;
+        }
+
+        return {
+          assignment: this.toAssignmentResponse(removed),
+          ...(replacementAssignment ? { replacementAssignment } : {}),
+          activeJudgeCount: finalActiveCount,
+          minimumRequiredJudges: MINIMUM_JUDGES_PER_SUBMISSION,
+          meetsMinimumJudges: finalActiveCount >= MINIMUM_JUDGES_PER_SUBMISSION,
+        };
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException(
+          'Replacement judge has already been assigned to this submission.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  async declareConflict(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    dto: DeclareJudgeConflictDto,
+    referenceDate?: Date,
+  ): Promise<{ conflict: JudgeConflictDeclarationResponse }> {
+    return this.prisma.$transaction(async (tx) => {
+      const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+        tx,
+        slug,
+      );
+      const effectiveDate = referenceDate ?? new Date();
+
+      if (effectiveDate.getTime() < competition.judgingStart.getTime()) {
+        throw new ConflictException('Judging has not started yet.');
+      }
+
+      if (effectiveDate.getTime() >= competition.judgingEnd.getTime()) {
+        throw new ConflictException('Judging window has closed.');
+      }
+
+      const context = await this.lockSubmissionHierarchy(tx, competition.id, dto.submissionId);
+
+      if (context.submission.status !== CompetitionSubmissionStatus.LOCKED) {
+        throw new ConflictException('Only LOCKED submissions can have judging conflicts declared.');
+      }
+
+      const judge = await this.lockActiveEligibleJudge(tx, competition.id, authUser.id);
+
+      const lockedAssignments = await tx.$queryRaw<
+        Array<{ id: string; status: SubmissionJudgeAssignmentStatus }>
+      >`
+        SELECT id, status
+        FROM submission_judge_assignments
+        WHERE competition_id = ${competition.id}
+          AND submission_id = ${context.submission.id}
+          AND competition_judge_id = ${judge.id}
+        FOR UPDATE
+      `;
+
+      const assignment = lockedAssignments[0];
+      if (!assignment || !ACTIVE_ASSIGNMENT_STATUSES.includes(assignment.status)) {
+        throw new NotFoundException('Active submission judge assignment not found.');
+      }
+
+      const existingConflict = await tx.judgeConflictDeclaration.findFirst({
+        where: {
+          assignmentId: assignment.id,
+          status: {
+            in: [
+              JudgeConflictDeclarationStatus.PENDING_REVIEW,
+              JudgeConflictDeclarationStatus.CONFIRMED_CONFLICT,
+            ],
+          },
+        },
+        select: { id: true, status: true },
+      });
+
+      if (existingConflict) {
+        throw new ConflictException(
+          `A conflict declaration (${existingConflict.status}) already exists for this assignment.`,
+        );
+      }
+
+      const created = await tx.judgeConflictDeclaration.create({
+        data: {
+          competitionId: competition.id,
+          submissionId: context.submission.id,
+          assignmentId: assignment.id,
+          judgeId: judge.id,
+          reason: dto.reason,
+          status: JudgeConflictDeclarationStatus.PENDING_REVIEW,
+        },
+        include: {
+          judge: { select: { userId: true } },
+        },
+      });
+
+      await tx.judgingAuditLog.create({
+        data: {
+          competitionId: competition.id,
+          submissionId: context.submission.id,
+          assignmentId: assignment.id,
+          actorUserId: authUser.id,
+          action: JudgingAuditAction.CONFLICT_DECLARED,
+          reason: dto.reason,
+          metadata: {
+            conflictId: created.id,
+            competitionJudgeId: judge.id,
+            judgeUserId: authUser.id,
+          },
+        },
+      });
+
+      return { conflict: this.toConflictResponse(created) };
+    });
+  }
+
+  async listMyConflicts(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+  ): Promise<{ conflicts: JudgeConflictDeclarationResponse[] }> {
+    const normalizedSlug = slug.trim().toLowerCase();
+    const competition = await this.prisma.competition.findUnique({
+      where: { slug: normalizedSlug },
+      select: { id: true, status: true },
+    });
+
+    if (!competition || competition.status !== CompetitionStatus.PUBLISHED) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    const judge = await this.prisma.competitionJudge.findUnique({
+      where: {
+        competitionId_userId: {
+          competitionId: competition.id,
+          userId: authUser.id,
+        },
+      },
+      select: { id: true },
+    });
+
+    if (!judge) {
+      throw new ForbiddenException('You are not registered as a judge for this competition.');
+    }
+
+    const conflicts = await this.prisma.judgeConflictDeclaration.findMany({
+      where: {
+        competitionId: competition.id,
+        judgeId: judge.id,
+      },
+      include: { judge: { select: { userId: true } } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+
+    return { conflicts: conflicts.map((item) => this.toConflictResponse(item)) };
+  }
+
+  async listCompetitionConflicts(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+  ): Promise<{ conflicts: JudgeConflictDeclarationResponse[] }> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+
+    const competition = await this.prisma.competition.findUnique({
+      where: { id: competitionId },
+      select: { id: true, createdById: true },
+    });
+
+    if (!competition) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    this.assertCanManageCompetition(authUser, competition.createdById);
+
+    const conflicts = await this.prisma.judgeConflictDeclaration.findMany({
+      where: { competitionId: competition.id },
+      include: { judge: { select: { userId: true } } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+
+    return { conflicts: conflicts.map((item) => this.toConflictResponse(item)) };
+  }
+
+  async resolveConflict(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawConflictId: string,
+    dto: ResolveJudgeConflictDto,
+    referenceDate?: Date,
+  ): Promise<{
+    conflict: JudgeConflictDeclarationResponse;
+    assignmentStatus: SubmissionJudgeAssignmentStatus;
+    accessRestored: boolean;
+  }> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+    const conflictId = this.validateId(rawConflictId, 'conflict');
+
+    return this.prisma.$transaction(async (tx) => {
+      const competition = await this.lockCompetitionAndAuthorizeAdmin(tx, authUser, competitionId);
+      const effectiveDate = referenceDate ?? new Date();
+
+      const conflictMeta = await tx.judgeConflictDeclaration.findUnique({
+        where: { id: conflictId },
+        select: {
+          id: true,
+          competitionId: true,
+          submissionId: true,
+          assignmentId: true,
+          judgeId: true,
+        },
+      });
+
+      if (!conflictMeta || conflictMeta.competitionId !== competition.id) {
+        throw new NotFoundException('Conflict declaration not found.');
+      }
+
+      const context = await this.lockSubmissionHierarchy(
+        tx,
+        competition.id,
+        conflictMeta.submissionId,
+      );
+
+      await tx.$queryRaw`
+        SELECT id
+        FROM competition_judges
+        WHERE id = ${conflictMeta.judgeId}
+          AND competition_id = ${competition.id}
+        FOR UPDATE
+      `;
+
+      const lockedAssignments = await tx.$queryRaw<
+        Array<{
+          id: string;
+          competitionJudgeId: string;
+          status: SubmissionJudgeAssignmentStatus;
+        }>
+      >`
+        SELECT id, competition_judge_id AS "competitionJudgeId", status
+        FROM submission_judge_assignments
+        WHERE id = ${conflictMeta.assignmentId}
+          AND competition_id = ${competition.id}
+        FOR UPDATE
+      `;
+
+      const assignment = lockedAssignments[0];
+      if (!assignment) {
+        throw new NotFoundException('Submission judge assignment not found.');
+      }
+
+      const lockedConflicts = await tx.$queryRaw<
+        Array<{ id: string; status: JudgeConflictDeclarationStatus }>
+      >`
+        SELECT id, status
+        FROM judge_conflict_declarations
+        WHERE id = ${conflictMeta.id}
+          AND competition_id = ${competition.id}
+        FOR UPDATE
+      `;
+
+      const lockedConflict = lockedConflicts[0];
+      if (!lockedConflict) {
+        throw new NotFoundException('Conflict declaration not found.');
+      }
+
+      if (lockedConflict.status !== JudgeConflictDeclarationStatus.PENDING_REVIEW) {
+        throw new ConflictException(
+          `Conflict declaration has already been resolved (status: ${lockedConflict.status}).`,
+        );
+      }
+
+      const judgeRecord = await tx.competitionJudge.findUniqueOrThrow({
+        where: { id: conflictMeta.judgeId },
+        select: { userId: true, status: true },
+      });
+
+      if (dto.decision === JudgeConflictDeclarationStatus.CLEARED) {
+        await this.assertNoAutomaticConflict(
+          tx,
+          context.submission,
+          context.registration,
+          context.team,
+          judgeRecord.userId,
+        );
+      }
+
+      const updatedConflict = await tx.judgeConflictDeclaration.update({
+        where: { id: lockedConflict.id },
+        data: {
+          status: dto.decision,
+          reviewedById: authUser.id,
+          resolutionNote: dto.resolutionNote,
+          reviewedAt: effectiveDate,
+        },
+        include: { judge: { select: { userId: true } } },
+      });
+
+      let finalAssignmentStatus = assignment.status;
+
+      if (dto.decision === JudgeConflictDeclarationStatus.CONFIRMED_CONFLICT) {
+        if (assignment.status !== SubmissionJudgeAssignmentStatus.RECUSED) {
+          await tx.submissionJudgeAssignment.update({
+            where: { id: assignment.id },
+            data: {
+              status: SubmissionJudgeAssignmentStatus.RECUSED,
+            },
+          });
+          finalAssignmentStatus = SubmissionJudgeAssignmentStatus.RECUSED;
+        }
+
+        await tx.judgingAuditLog.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: context.submission.id,
+            assignmentId: assignment.id,
+            actorUserId: authUser.id,
+            action: JudgingAuditAction.CONFLICT_CONFIRMED,
+            reason: dto.resolutionNote,
+            metadata: {
+              conflictId: updatedConflict.id,
+              competitionJudgeId: conflictMeta.judgeId,
+              judgeUserId: judgeRecord.userId,
+            },
+          },
+        });
+
+        await tx.judgingAuditLog.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: context.submission.id,
+            assignmentId: assignment.id,
+            actorUserId: authUser.id,
+            action: JudgingAuditAction.JUDGE_RECUSED,
+            reason: dto.resolutionNote,
+            metadata: {
+              conflictId: updatedConflict.id,
+              competitionJudgeId: conflictMeta.judgeId,
+              judgeUserId: judgeRecord.userId,
+              previousAssignmentStatus: assignment.status,
+            },
+          },
+        });
+      } else {
+        await tx.judgingAuditLog.create({
+          data: {
+            competitionId: competition.id,
+            submissionId: context.submission.id,
+            assignmentId: assignment.id,
+            actorUserId: authUser.id,
+            action: JudgingAuditAction.CONFLICT_CLEARED,
+            reason: dto.resolutionNote,
+            metadata: {
+              conflictId: updatedConflict.id,
+              competitionJudgeId: conflictMeta.judgeId,
+              judgeUserId: judgeRecord.userId,
+            },
+          },
+        });
+      }
+
+      const accessRestored =
+        dto.decision === JudgeConflictDeclarationStatus.CLEARED &&
+        competition.status === CompetitionStatus.PUBLISHED &&
+        context.submission.status === CompetitionSubmissionStatus.LOCKED &&
+        judgeRecord.status === CompetitionJudgeStatus.ACTIVE &&
+        ACTIVE_ASSIGNMENT_STATUSES.includes(finalAssignmentStatus) &&
+        effectiveDate.getTime() >= competition.judgingStart.getTime() &&
+        effectiveDate.getTime() < competition.judgingEnd.getTime();
+
+      return {
+        conflict: this.toConflictResponse(updatedConflict),
+        assignmentStatus: finalAssignmentStatus,
+        accessRestored,
+      };
+    });
+  }
+
+  /**
+   * Authorizes a judge's live access to a locked submission inside a transaction
+   * following the canonical lock order. Used by conflict and scoring workflows.
+   */
+  async assertJudgeCanAccessSubmission(
+    tx: Prisma.TransactionClient,
+    competition: {
+      id: string;
+      status: CompetitionStatus;
+      judgingStart: Date;
+      judgingEnd: Date;
+    },
+    submissionId: string,
+    judgeUserId: string,
+    effectiveDate: Date,
+  ): Promise<{
+    submissionId: string;
+    lockedVersionId: string;
+    competitionJudgeId: string;
+    assignmentId: string;
+  }> {
+    if (competition.status !== CompetitionStatus.PUBLISHED) {
+      throw new ConflictException('Competition is not published.');
+    }
+
+    if (effectiveDate.getTime() < competition.judgingStart.getTime()) {
+      throw new ConflictException('Judging has not started yet.');
+    }
+
+    if (effectiveDate.getTime() >= competition.judgingEnd.getTime()) {
+      throw new ConflictException('Judging window has closed.');
+    }
+
+    const context = await this.lockSubmissionHierarchy(tx, competition.id, submissionId);
+
+    if (
+      context.submission.status !== CompetitionSubmissionStatus.LOCKED ||
+      !context.submission.lockedVersionId
+    ) {
+      throw new ConflictException('Submission is not locked for judging.');
+    }
+
+    if (context.registration.status !== CompetitionRegistrationStatus.REGISTERED) {
+      throw new ConflictException('Registration is not eligible for judging.');
+    }
+
+    if (
+      context.registration.registrationType === CompetitionRegistrationType.TEAM &&
+      context.team?.status !== CompetitionTeamStatus.REGISTERED
+    ) {
+      throw new ConflictException('Team is not eligible for judging.');
+    }
+
+    const judge = await this.lockActiveEligibleJudge(tx, competition.id, judgeUserId);
+
+    const lockedAssignments = await tx.$queryRaw<
+      Array<{ id: string; status: SubmissionJudgeAssignmentStatus }>
+    >`
+      SELECT id, status
+      FROM submission_judge_assignments
+      WHERE competition_id = ${competition.id}
+        AND submission_id = ${context.submission.id}
+        AND competition_judge_id = ${judge.id}
+      FOR UPDATE
+    `;
+
+    const assignment = lockedAssignments[0];
+    if (!assignment || !ACTIVE_ASSIGNMENT_STATUSES.includes(assignment.status)) {
+      throw new ForbiddenException('You are not actively assigned to judge this submission.');
+    }
+
+    await this.assertNoConfirmedOrPendingConflict(
+      tx,
+      competition.id,
+      context.submission.id,
+      judge.id,
+    );
+
+    await this.assertNoAutomaticConflict(
+      tx,
+      context.submission,
+      context.registration,
+      context.team,
+      judgeUserId,
+    );
+
+    return {
+      submissionId: context.submission.id,
+      lockedVersionId: context.submission.lockedVersionId,
+      competitionJudgeId: judge.id,
+      assignmentId: assignment.id,
+    };
+  }
+
+  private validateId(rawId: string, label: string): string {
+    const trimmed = rawId.trim();
+    if (!ID_FORMAT_REGEX.test(trimmed)) {
+      throw new BadRequestException(`Invalid ${label} identifier.`);
+    }
+    return trimmed;
+  }
+
+  private async lockCompetitionAndAuthorizeAdmin(
+    tx: Prisma.TransactionClient,
+    authUser: SessionAuthenticatedUser,
+    competitionId: string,
+  ): Promise<{
+    id: string;
+    status: CompetitionStatus;
+    createdById: string;
+    judgingStart: Date;
+    judgingEnd: Date;
+  }> {
+    const locked = await tx.$queryRaw<
+      Array<{
+        id: string;
+        status: CompetitionStatus;
+        createdById: string;
+        judgingStart: Date;
+        judgingEnd: Date;
+      }>
+    >`
+      SELECT
+        id,
+        status,
+        created_by_id AS "createdById",
+        judging_start AS "judgingStart",
+        judging_end AS "judgingEnd"
+      FROM competitions
+      WHERE id = ${competitionId}
+      FOR UPDATE
+    `;
+
+    const competition = locked[0];
+    if (!competition) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    this.assertCanManageCompetition(authUser, competition.createdById);
+    return competition;
+  }
+
+  private assertCanManageCompetition(
+    authUser: SessionAuthenticatedUser,
+    competitionCreatedById: string,
+  ): void {
+    const hasManageAll = authUser.permissions.includes('competition:manage_all');
+    if (!hasManageAll && competitionCreatedById !== authUser.id) {
+      throw new ForbiddenException(
+        'You do not have permission to manage judging for this competition.',
+      );
+    }
+  }
+
+  private async lockSubmissionHierarchy(
+    tx: Prisma.TransactionClient,
+    competitionId: string,
+    submissionId: string,
+  ): Promise<{
+    team: { id: string; status: CompetitionTeamStatus; leaderId: string } | null;
+    registration: {
+      id: string;
+      registrationType: CompetitionRegistrationType;
+      userId: string | null;
+      teamId: string | null;
+      status: CompetitionRegistrationStatus;
+    };
+    submission: {
+      id: string;
+      status: CompetitionSubmissionStatus;
+      lockedVersionId: string | null;
+      createdById: string;
+      submittedById: string | null;
+    };
+  }> {
+    const subMeta = await tx.competitionSubmission.findUnique({
+      where: { id: submissionId },
+      select: { id: true, competitionId: true, registrationId: true },
+    });
+
+    if (!subMeta || subMeta.competitionId !== competitionId) {
+      throw new NotFoundException('Submission not found for this competition.');
+    }
+
+    const regMeta = await tx.competitionRegistration.findUnique({
+      where: { id: subMeta.registrationId },
+      select: { id: true, competitionId: true, registrationType: true, teamId: true },
+    });
+
+    if (!regMeta || regMeta.competitionId !== competitionId) {
+      throw new NotFoundException('Competition registration not found.');
+    }
+
+    let lockedTeam: { id: string; status: CompetitionTeamStatus; leaderId: string } | null = null;
+    if (regMeta.registrationType === CompetitionRegistrationType.TEAM && regMeta.teamId) {
+      const teams = await tx.$queryRaw<
+        Array<{ id: string; status: CompetitionTeamStatus; leaderId: string }>
+      >`
+        SELECT id, status, leader_id AS "leaderId"
+        FROM competition_teams
+        WHERE id = ${regMeta.teamId}
+          AND competition_id = ${competitionId}
+        FOR UPDATE
+      `;
+      lockedTeam = teams[0] ?? null;
+      if (!lockedTeam) {
+        throw new NotFoundException('Competition team not found.');
+      }
+    }
+
+    const registrations = await tx.$queryRaw<
+      Array<{
+        id: string;
+        registrationType: CompetitionRegistrationType;
+        userId: string | null;
+        teamId: string | null;
+        status: CompetitionRegistrationStatus;
+      }>
+    >`
+      SELECT
+        id,
+        registration_type AS "registrationType",
+        user_id AS "userId",
+        team_id AS "teamId",
+        status
+      FROM competition_registrations
+      WHERE id = ${regMeta.id}
+        AND competition_id = ${competitionId}
+      FOR UPDATE
+    `;
+
+    const lockedRegistration = registrations[0];
+    if (!lockedRegistration) {
+      throw new NotFoundException('Competition registration not found.');
+    }
+
+    const submissions = await tx.$queryRaw<
+      Array<{
+        id: string;
+        status: CompetitionSubmissionStatus;
+        lockedVersionId: string | null;
+        createdById: string;
+        submittedById: string | null;
+      }>
+    >`
+      SELECT
+        id,
+        status,
+        locked_version_id AS "lockedVersionId",
+        created_by_id AS "createdById",
+        submitted_by_id AS "submittedById"
+      FROM competition_submissions
+      WHERE id = ${subMeta.id}
+        AND competition_id = ${competitionId}
+      FOR UPDATE
+    `;
+
+    const lockedSubmission = submissions[0];
+    if (!lockedSubmission) {
+      throw new NotFoundException('Submission not found.');
+    }
+
+    return {
+      team: lockedTeam,
+      registration: lockedRegistration,
+      submission: lockedSubmission,
+    };
+  }
+
+  private async lockActiveEligibleJudge(
+    tx: Prisma.TransactionClient,
+    competitionId: string,
+    judgeUserId: string,
+  ): Promise<{ id: string; userId: string }> {
+    const judges = await tx.$queryRaw<
+      Array<{ id: string; userId: string; status: CompetitionJudgeStatus }>
+    >`
+      SELECT id, user_id AS "userId", status
+      FROM competition_judges
+      WHERE competition_id = ${competitionId}
+        AND user_id = ${judgeUserId}
+      FOR UPDATE
+    `;
+
+    const judge = judges[0];
+    if (!judge) {
+      throw new ForbiddenException('User is not in the judge pool for this competition.');
+    }
+
+    if (judge.status !== CompetitionJudgeStatus.ACTIVE) {
+      throw new ForbiddenException('Judge is no longer active in this competition.');
+    }
+
+    const user = await tx.user.findUnique({
+      where: { id: judge.userId },
+      select: {
+        status: true,
+        emailVerified: true,
+        role: true,
+        userRoles: { select: { role: { select: { name: true } } } },
+      },
+    });
+
+    const hasJudgeRole =
+      user !== null &&
+      (user.role === UserRole.JUDGE ||
+        user.userRoles.some((entry) => entry.role.name === UserRole.JUDGE));
+
+    if (!user || user.status !== AccountStatus.ACTIVE || !user.emailVerified || !hasJudgeRole) {
+      throw new ForbiddenException('Judge account is not eligible for judging.');
+    }
+
+    return { id: judge.id, userId: judge.userId };
+  }
+
+  private async assertNoAutomaticConflict(
+    tx: Prisma.TransactionClient,
+    submission: { createdById: string; submittedById: string | null },
+    registration: {
+      registrationType: CompetitionRegistrationType;
+      userId: string | null;
+      teamId: string | null;
+    },
+    team: { id: string; leaderId: string } | null,
+    judgeUserId: string,
+  ): Promise<void> {
+    if (submission.createdById === judgeUserId || submission.submittedById === judgeUserId) {
+      throw new ConflictException(
+        'Conflict of interest: judge created or submitted this competition entry.',
+      );
+    }
+
+    if (registration.userId === judgeUserId) {
+      throw new ConflictException(
+        'Conflict of interest: judge is the individual participant for this submission.',
+      );
+    }
+
+    if (registration.registrationType === CompetitionRegistrationType.TEAM && team) {
+      if (team.leaderId === judgeUserId) {
+        throw new ConflictException(
+          'Conflict of interest: judge is the team leader for this submission.',
+        );
+      }
+
+      const teamMembership = await tx.competitionTeamMember.findFirst({
+        where: {
+          teamId: team.id,
+          userId: judgeUserId,
+          status: {
+            in: [CompetitionTeamMemberStatus.ACCEPTED, CompetitionTeamMemberStatus.INVITED],
+          },
+        },
+        select: { id: true, status: true },
+      });
+
+      if (teamMembership) {
+        throw new ConflictException(
+          'Conflict of interest: judge is an accepted or invited member of the participating team.',
+        );
+      }
+    }
+  }
+
+  private async assertNoConfirmedOrPendingConflict(
+    tx: Prisma.TransactionClient,
+    competitionId: string,
+    submissionId: string,
+    competitionJudgeId: string,
+  ): Promise<void> {
+    const blockingConflict = await tx.judgeConflictDeclaration.findFirst({
+      where: {
+        competitionId,
+        submissionId,
+        judgeId: competitionJudgeId,
+        status: {
+          in: [
+            JudgeConflictDeclarationStatus.PENDING_REVIEW,
+            JudgeConflictDeclarationStatus.CONFIRMED_CONFLICT,
+          ],
+        },
+      },
+      select: { id: true, status: true },
+    });
+
+    if (blockingConflict) {
+      throw new ForbiddenException(
+        `Judging access blocked due to conflict declaration (${blockingConflict.status}).`,
+      );
+    }
+  }
+
+  private toJudgeResponse(judge: {
+    id: string;
+    competitionId: string;
+    userId: string;
+    status: CompetitionJudgeStatus;
+    assignedById: string | null;
+    removedAt: Date | null;
+    removedById: string | null;
+    removedReason: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+    user: { fullName: string; email: string };
+  }): CompetitionJudgeResponse {
+    return {
+      id: judge.id,
+      competitionId: judge.competitionId,
+      userId: judge.userId,
+      fullName: judge.user.fullName,
+      email: judge.user.email,
+      status: judge.status,
+      assignedById: judge.assignedById,
+      removedAt: judge.removedAt ? judge.removedAt.toISOString() : null,
+      removedById: judge.removedById,
+      removedReason: judge.removedReason,
+      createdAt: judge.createdAt.toISOString(),
+      updatedAt: judge.updatedAt.toISOString(),
+    };
+  }
+
+  private toAssignmentResponse(assignment: {
+    id: string;
+    competitionId: string;
+    submissionId: string;
+    competitionJudgeId: string;
+    status: SubmissionJudgeAssignmentStatus;
+    assignedById: string | null;
+    removedAt: Date | null;
+    removedById: string | null;
+    removedReason: string | null;
+    createdAt: Date;
+    updatedAt: Date;
+    competitionJudge: { userId: string };
+  }): SubmissionJudgeAssignmentResponse {
+    return {
+      id: assignment.id,
+      competitionId: assignment.competitionId,
+      submissionId: assignment.submissionId,
+      competitionJudgeId: assignment.competitionJudgeId,
+      judgeUserId: assignment.competitionJudge.userId,
+      status: assignment.status,
+      assignedById: assignment.assignedById,
+      removedAt: assignment.removedAt ? assignment.removedAt.toISOString() : null,
+      removedById: assignment.removedById,
+      removedReason: assignment.removedReason,
+      createdAt: assignment.createdAt.toISOString(),
+      updatedAt: assignment.updatedAt.toISOString(),
+    };
+  }
+
+  private toConflictResponse(conflict: {
+    id: string;
+    competitionId: string;
+    submissionId: string;
+    assignmentId: string;
+    judgeId: string;
+    reason: string;
+    status: JudgeConflictDeclarationStatus;
+    reviewedById: string | null;
+    resolutionNote: string | null;
+    reviewedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+    judge: { userId: string };
+  }): JudgeConflictDeclarationResponse {
+    return {
+      id: conflict.id,
+      competitionId: conflict.competitionId,
+      submissionId: conflict.submissionId,
+      assignmentId: conflict.assignmentId,
+      judgeId: conflict.judgeId,
+      judgeUserId: conflict.judge.userId,
+      reason: conflict.reason,
+      status: conflict.status,
+      reviewedById: conflict.reviewedById,
+      resolutionNote: conflict.resolutionNote,
+      reviewedAt: conflict.reviewedAt ? conflict.reviewedAt.toISOString() : null,
+      createdAt: conflict.createdAt.toISOString(),
+      updatedAt: conflict.updatedAt.toISOString(),
+    };
+  }
+}

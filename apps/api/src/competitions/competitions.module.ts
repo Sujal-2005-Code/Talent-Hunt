@@ -6,6 +6,8 @@ import { RbacCoreModule } from '../rbac/rbac.module';
 import { CompetitionEligibilityService } from './competition-eligibility.service';
 import { CompetitionsAdminController } from './competitions-admin.controller';
 import { CompetitionsAdminService } from './competitions-admin.service';
+import { CompetitionsJudgingController } from './competitions-judging.controller';
+import { CompetitionsJudgingService } from './competitions-judging.service';
 import { CompetitionsPublicController } from './competitions-public.controller';
 import { CompetitionsPublicService } from './competitions-public.service';
 import { CompetitionsRegistrationController } from './competitions-registration.controller';
@@ -20,6 +22,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
   imports: [PrismaModule, AuthModule, RbacCoreModule, MediaModule],
   controllers: [
     CompetitionsAdminController,
+    CompetitionsJudgingController,
     CompetitionsRegistrationController,
     CompetitionsSubmissionsController,
     CompetitionsTeamsController,
@@ -31,6 +34,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
     CompetitionEligibilityService,
     CompetitionsRegistrationService,
     CompetitionsRubricService,
+    CompetitionsJudgingService,
     CompetitionsSubmissionsService,
     CompetitionsTeamsService,
   ],
@@ -40,6 +44,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
     CompetitionEligibilityService,
     CompetitionsRegistrationService,
     CompetitionsRubricService,
+    CompetitionsJudgingService,
     CompetitionsSubmissionsService,
     CompetitionsTeamsService,
   ],
