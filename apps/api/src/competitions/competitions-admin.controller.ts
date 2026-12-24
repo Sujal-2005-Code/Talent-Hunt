@@ -30,6 +30,11 @@ import {
   type SubmissionAssignmentMutationResponse,
 } from './competitions-judging.service';
 import {
+  type AdminResultsPreviewResponse,
+  type AdminResultsPublishResponse,
+  CompetitionsResultsService,
+} from './competitions-results.service';
+import {
   type CompetitionRubricListResponse,
   type CompetitionRubricMutationResponse,
   CompetitionsRubricService,
@@ -49,6 +54,7 @@ import {
 import { CreateCompetitionDto } from './dto/create-competition.dto';
 import { CreateEvaluationCriterionDto } from './dto/create-evaluation-criterion.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
+import { PublishCompetitionResultsDto } from './dto/publish-competition-results.dto';
 import { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
 import { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
 import { ReopenSubmissionDto } from './dto/reopen-submission.dto';
@@ -66,6 +72,7 @@ export class CompetitionsAdminController {
     private readonly submissionsService: CompetitionsSubmissionsService,
     private readonly rubricService: CompetitionsRubricService,
     private readonly judgingService: CompetitionsJudgingService,
+    private readonly resultsService: CompetitionsResultsService,
   ) {}
 
   @Post()
@@ -347,6 +354,28 @@ export class CompetitionsAdminController {
       submissionScoreId,
       dto,
     );
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/results/preview')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async previewResults(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+  ): Promise<ApiSuccessResponse<AdminResultsPreviewResponse>> {
+    const data = await this.resultsService.previewResults(user, competitionId);
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/results/publish')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async publishResults(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Body() dto?: PublishCompetitionResultsDto,
+  ): Promise<ApiSuccessResponse<AdminResultsPublishResponse>> {
+    const data = await this.resultsService.publishResults(user, competitionId, dto ?? {});
     return createSuccessResponse(data);
   }
 }
