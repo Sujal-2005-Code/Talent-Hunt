@@ -14,6 +14,7 @@ const ALLOWED_ROUTES = new Set([
   '/#discover',
   '/#categories',
   '/#arena',
+  '/competitions',
   '/#opportunities',
   '/design-system',
   '/register',

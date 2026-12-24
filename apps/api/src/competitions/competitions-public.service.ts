@@ -25,6 +25,7 @@ const PUBLIC_COMPETITION_SELECT = {
   title: true,
   description: true,
   rules: true,
+  status: true,
   participationMode: true,
   minTeamSize: true,
   maxTeamSize: true,
@@ -81,6 +82,7 @@ export interface PublicCompetitionSummary {
   slug: string;
   title: string;
   description: string;
+  status: CompetitionStatus;
   participationMode: CompetitionParticipationMode;
   minTeamSize: number;
   maxTeamSize: number;
@@ -137,7 +139,9 @@ export class CompetitionsPublicService {
     const limit = query.limit ?? DEFAULT_PUBLIC_COMPETITIONS_LIMIT;
     const skip = (page - 1) * limit;
 
-    const andConditions: Prisma.CompetitionWhereInput[] = [{ status: CompetitionStatus.PUBLISHED }];
+    const andConditions: Prisma.CompetitionWhereInput[] = [
+      { status: { in: [CompetitionStatus.PUBLISHED, CompetitionStatus.COMPLETED] } },
+    ];
 
     if (query.participationMode) {
       andConditions.push({ participationMode: query.participationMode });
@@ -277,6 +281,7 @@ export class CompetitionsPublicService {
       slug: record.slug,
       title: record.title,
       description: record.description,
+      status: record.status,
       participationMode: record.participationMode,
       minTeamSize: record.minTeamSize,
       maxTeamSize: record.maxTeamSize,

@@ -25,7 +25,7 @@ export const PRIMARY_NAV_ITEMS: readonly NavItem[] = [
   {
     label: 'Talent Arena',
     shortLabel: 'Arena',
-    href: '/#arena',
+    href: '/competitions',
     icon: 'trophy',
   },
   {

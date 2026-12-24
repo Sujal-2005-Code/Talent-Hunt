@@ -433,6 +433,35 @@ test('Live PostgreSQL public competition discovery, filters, pagination, sorting
     ]) {
       await assert.rejects(() => service.getPublicCompetitionBySlug(hiddenSlug), NotFoundException);
     }
+
+    // 5. Public list includes COMPLETED alongside PUBLISHED with status field, still excluding DRAFT/CANCELLED/ARCHIVED
+    const completedSlug = `pub-completed-${runId}`;
+    const completedComp = await prisma.competition.create({
+      data: {
+        slug: completedSlug,
+        title: `Completed Arena ${runId}`,
+        description: 'Completed description',
+        rules: 'Completed rules',
+        status: CompetitionStatus.COMPLETED,
+        participationMode: CompetitionParticipationMode.INDIVIDUAL,
+        createdById: creatorId,
+        publishedAt: new Date(baseDate.getTime() - day),
+        ...makeDates(40),
+      },
+    });
+    createdCompetitionIds.push(completedComp.id);
+
+    const withCompleted = await service.listPublicCompetitions({ search: runId, limit: 20 });
+    const returnedSlugs = withCompleted.competitions.map((c) => c.slug);
+    assert.equal(returnedSlugs.includes(pubSlug1), true);
+    assert.equal(returnedSlugs.includes(completedSlug), true);
+    assert.equal(returnedSlugs.includes(draftSlug), false);
+    assert.equal(returnedSlugs.includes(cancelledSlug), false);
+    assert.equal(returnedSlugs.includes(archivedSlug), false);
+    const completedItem = withCompleted.competitions.find((c) => c.slug === completedSlug);
+    const publishedItem = withCompleted.competitions.find((c) => c.slug === pubSlug1);
+    assert.equal(completedItem?.status, CompetitionStatus.COMPLETED);
+    assert.equal(publishedItem?.status, CompetitionStatus.PUBLISHED);
   } finally {
     if (createdCompetitionIds.length > 0) {
       await prisma.competition.deleteMany({ where: { id: { in: createdCompetitionIds } } });
