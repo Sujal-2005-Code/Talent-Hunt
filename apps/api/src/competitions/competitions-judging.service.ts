@@ -27,6 +27,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CompetitionEligibilityService } from './competition-eligibility.service';
 import type { AddCompetitionJudgeDto } from './dto/add-competition-judge.dto';
 import type { AssignSubmissionJudgeDto } from './dto/assign-submission-judge.dto';
+import type {
+  CorrectSubmissionScoreDto,
+  CorrectSubmissionScoreResponseContract,
+} from './dto/correct-submission-score.dto';
 import type { DeclareJudgeConflictDto } from './dto/declare-judge-conflict.dto';
 import type { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
 import type { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
@@ -1772,6 +1776,383 @@ export class CompetitionsJudgingService {
         },
       };
     });
+  }
+
+  /**
+   * Atomically creates a new FINALIZED ADMIN_CORRECTION revision for an eligible
+   * COMPLETED submission score, preserving historical criterion snapshots and
+   * enforcing competition ownership, COI, and optimistic revision locking.
+   */
+  async correctSubmissionScore(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawSubmissionId: string,
+    rawSubmissionScoreId: string,
+    dto: CorrectSubmissionScoreDto,
+    referenceDate?: Date,
+  ): Promise<CorrectSubmissionScoreResponseContract> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+    const submissionScoreId = this.validateId(rawSubmissionScoreId, 'submission score');
+
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Lock Competition and verify management authorization & lifecycle
+      const competition = await this.lockCompetitionAndAuthorizeAdmin(tx, authUser, competitionId);
+      const effectiveDate = referenceDate ?? new Date();
+
+      if (competition.status !== CompetitionStatus.PUBLISHED) {
+        throw new ConflictException(
+          `Score corrections are only permitted for PUBLISHED competitions (current status: ${competition.status}).`,
+        );
+      }
+
+      if (effectiveDate < competition.judgingStart) {
+        throw new ConflictException('Score corrections are not permitted before judgingStart.');
+      }
+
+      // 2. Lock Team -> Registration -> Submission in canonical order
+      const hierarchy = await this.lockSubmissionHierarchy(tx, competition.id, submissionId);
+
+      if (
+        hierarchy.submission.status !== CompetitionSubmissionStatus.LOCKED ||
+        !hierarchy.submission.lockedVersionId
+      ) {
+        throw new ConflictException('Score corrections require a LOCKED submission.');
+      }
+
+      if (hierarchy.registration.status !== CompetitionRegistrationStatus.REGISTERED) {
+        throw new ConflictException(
+          'Score corrections are only permitted for REGISTERED submissions.',
+        );
+      }
+
+      // 3. Enforce personal COI / self-judging rules for the acting admin (no SUPER_ADMIN bypass)
+      await this.assertNoAutomaticConflict(
+        tx,
+        hierarchy.submission,
+        hierarchy.registration,
+        hierarchy.team,
+        authUser.id,
+      );
+
+      // 4. Resolve score metadata, then lock CompetitionJudge -> Assignment -> Conflict -> Score -> Revision
+      const scoreMeta = await tx.submissionScore.findUnique({
+        where: { id: submissionScoreId },
+        select: {
+          id: true,
+          competitionId: true,
+          submissionId: true,
+          assignmentId: true,
+          judgeId: true,
+        },
+      });
+
+      if (
+        !scoreMeta ||
+        scoreMeta.competitionId !== competition.id ||
+        scoreMeta.submissionId !== submissionId
+      ) {
+        throw new NotFoundException('Submission score not found for this submission.');
+      }
+
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id
+        FROM competition_judges
+        WHERE id = ${scoreMeta.judgeId}
+          AND competition_id = ${competition.id}
+        FOR UPDATE
+      `;
+
+      const assignments = await tx.$queryRaw<
+        Array<{ id: string; status: SubmissionJudgeAssignmentStatus }>
+      >`
+        SELECT id, status
+        FROM submission_judge_assignments
+        WHERE id = ${scoreMeta.assignmentId}
+          AND competition_id = ${competition.id}
+          AND submission_id = ${submissionId}
+        FOR UPDATE
+      `;
+      const assignment = assignments[0];
+      if (!assignment) {
+        throw new NotFoundException('Submission judge assignment not found.');
+      }
+      if (assignment.status !== SubmissionJudgeAssignmentStatus.COMPLETED) {
+        throw new ConflictException(
+          `Only COMPLETED judge assignments are eligible for score correction (current status: ${assignment.status}).`,
+        );
+      }
+
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id
+        FROM judge_conflict_declarations
+        WHERE competition_id = ${competition.id}
+          AND submission_id = ${submissionId}
+          AND judge_id = ${scoreMeta.judgeId}
+        ORDER BY id ASC
+        FOR UPDATE
+      `;
+
+      const lockedScores = await tx.$queryRaw<Array<{ id: string; lockedVersionId: string }>>`
+        SELECT id, locked_version_id AS "lockedVersionId"
+        FROM submission_scores
+        WHERE id = ${scoreMeta.id}
+          AND competition_id = ${competition.id}
+        FOR UPDATE
+      `;
+      const lockedScore = lockedScores[0];
+      if (!lockedScore) {
+        throw new NotFoundException('Submission score not found.');
+      }
+      if (lockedScore.lockedVersionId !== hierarchy.submission.lockedVersionId) {
+        throw new ConflictException(
+          'Submission score does not match the locked submission version.',
+        );
+      }
+
+      const lockedRevisions = await tx.$queryRaw<
+        Array<{
+          id: string;
+          revisionNumber: number;
+          revisionType: SubmissionScoreRevisionType;
+          status: SubmissionScoreRevisionStatus;
+          previousRevisionId: string | null;
+          weightedScore: string;
+          overallComment: string | null;
+          correctionReason: string | null;
+          createdById: string | null;
+          createdAt: Date;
+        }>
+      >`
+        SELECT
+          id,
+          revision_number AS "revisionNumber",
+          revision_type AS "revisionType",
+          status,
+          previous_revision_id AS "previousRevisionId",
+          weighted_score::text AS "weightedScore",
+          overall_comment AS "overallComment",
+          correction_reason AS "correctionReason",
+          created_by_id AS "createdById",
+          created_at AS "createdAt"
+        FROM submission_score_revisions
+        WHERE submission_score_id = ${lockedScore.id}
+          AND competition_id = ${competition.id}
+          AND status = 'FINALIZED'
+        FOR UPDATE
+      `;
+      const currentRevision = lockedRevisions[0];
+      if (!currentRevision) {
+        throw new ConflictException('No finalized score revision exists to correct.');
+      }
+
+      if (dto.expectedRevisionNumber !== currentRevision.revisionNumber) {
+        throw new ConflictException(
+          `Score revision conflict: expected revision ${dto.expectedRevisionNumber}, but current revision is ${currentRevision.revisionNumber}.`,
+        );
+      }
+
+      // 5. Load complete historical criterion snapshot from the current finalized revision
+      const prevCriterionScores = await tx.submissionCriterionScore.findMany({
+        where: {
+          revisionId: currentRevision.id,
+          competitionId: competition.id,
+        },
+        orderBy: [{ criterionId: 'asc' }],
+      });
+
+      if (prevCriterionScores.length === 0) {
+        throw new ConflictException('Current finalized revision has no criterion scores.');
+      }
+
+      const prevByCriterionId = new Map(prevCriterionScores.map((row) => [row.criterionId, row]));
+      const requestedByCriterionId = new Map<
+        string,
+        { rawScore: string; comment?: string | null }
+      >();
+
+      for (const item of dto.items ?? []) {
+        const prevItem = prevByCriterionId.get(item.criterionId);
+        if (!prevItem) {
+          throw new BadRequestException(
+            `Criterion ${item.criterionId} is not present in the current finalized revision.`,
+          );
+        }
+        const scaledRaw = this.decimalStringToScaledInt(item.rawScore);
+        if (scaledRaw < 0 || scaledRaw > prevItem.criterionMaxScore * 100) {
+          throw new BadRequestException(
+            `rawScore for criterion ${item.criterionId} must be between 0 and ${prevItem.criterionMaxScore}.`,
+          );
+        }
+        requestedByCriterionId.set(item.criterionId, {
+          rawScore: item.rawScore,
+          comment: item.comment,
+        });
+      }
+
+      // 6. Merge partial changes into full historical snapshot and detect no-ops
+      const changedCriterionIds: string[] = [];
+      const mergedItems = prevCriterionScores.map((prevItem) => {
+        const prevRaw = prevItem.rawScore.toFixed(2);
+        const requested = requestedByCriterionId.get(prevItem.criterionId);
+        const nextRaw = requested ? requested.rawScore : prevRaw;
+        const nextComment =
+          requested && requested.comment !== undefined ? requested.comment : prevItem.comment;
+
+        if (nextRaw !== prevRaw || nextComment !== prevItem.comment) {
+          changedCriterionIds.push(prevItem.criterionId);
+        }
+
+        return {
+          criterionId: prevItem.criterionId,
+          criterionName: prevItem.criterionName,
+          criterionMaxScore: prevItem.criterionMaxScore,
+          criterionWeightBps: prevItem.criterionWeightBps,
+          rawScore: nextRaw,
+          comment: nextComment,
+        };
+      });
+
+      const nextOverallComment =
+        dto.overallComment === undefined ? currentRevision.overallComment : dto.overallComment;
+      const overallCommentChanged = nextOverallComment !== currentRevision.overallComment;
+
+      if (changedCriterionIds.length === 0 && !overallCommentChanged) {
+        throw new BadRequestException(
+          'Correction must change at least one criterion score, criterion comment, or overall comment.',
+        );
+      }
+
+      // 7. Recalculate weighted total using PostgreSQL NUMERIC arithmetic (ROUND to 4 dp)
+      const weightedPayload = JSON.stringify(
+        mergedItems.map((item) => ({
+          raw_score: item.rawScore,
+          criterion_max_score: item.criterionMaxScore,
+          criterion_weight_bps: item.criterionWeightBps,
+        })),
+      );
+      const weightedRows = await tx.$queryRaw<Array<{ weightedScore: string }>>`
+        SELECT ROUND(
+          SUM((x.raw_score * x.criterion_weight_bps::numeric) / (x.criterion_max_score::numeric * 100::numeric)),
+          4
+        )::text AS "weightedScore"
+        FROM jsonb_to_recordset(${weightedPayload}::jsonb) AS x(
+          raw_score numeric,
+          criterion_max_score integer,
+          criterion_weight_bps integer
+        )
+      `;
+      const weightedScore = weightedRows[0]?.weightedScore;
+      if (!weightedScore) {
+        throw new ConflictException('Failed to calculate corrected weighted score.');
+      }
+
+      // 8. Supersede previous revision, insert new FINALIZED ADMIN_CORRECTION revision + full snapshot
+      const supersededRevision = await tx.submissionScoreRevision.update({
+        where: { id: currentRevision.id },
+        data: { status: SubmissionScoreRevisionStatus.SUPERSEDED },
+      });
+
+      const newRevision = await tx.submissionScoreRevision.create({
+        data: {
+          submissionScoreId: lockedScore.id,
+          competitionId: competition.id,
+          revisionNumber: currentRevision.revisionNumber + 1,
+          revisionType: SubmissionScoreRevisionType.ADMIN_CORRECTION,
+          status: SubmissionScoreRevisionStatus.FINALIZED,
+          previousRevisionId: currentRevision.id,
+          weightedScore,
+          overallComment: nextOverallComment,
+          correctionReason: dto.reason,
+          createdById: authUser.id,
+        },
+      });
+
+      await tx.submissionCriterionScore.createMany({
+        data: mergedItems.map((item) => ({
+          revisionId: newRevision.id,
+          competitionId: competition.id,
+          criterionId: item.criterionId,
+          criterionName: item.criterionName,
+          criterionMaxScore: item.criterionMaxScore,
+          criterionWeightBps: item.criterionWeightBps,
+          rawScore: item.rawScore,
+          comment: item.comment,
+        })),
+      });
+
+      const insertedCriterionScores = await tx.submissionCriterionScore.findMany({
+        where: { revisionId: newRevision.id, competitionId: competition.id },
+        orderBy: [{ criterionId: 'asc' }],
+      });
+
+      // 9. Write correction audit log atomically
+      await tx.judgingAuditLog.create({
+        data: {
+          competitionId: competition.id,
+          submissionId,
+          assignmentId: scoreMeta.assignmentId,
+          submissionScoreId: lockedScore.id,
+          actorUserId: authUser.id,
+          action: JudgingAuditAction.SCORE_CORRECTED,
+          reason: dto.reason,
+          metadata: {
+            previousRevisionId: currentRevision.id,
+            previousRevisionNumber: currentRevision.revisionNumber,
+            newRevisionId: newRevision.id,
+            newRevisionNumber: newRevision.revisionNumber,
+            previousWeightedScore: currentRevision.weightedScore,
+            newWeightedScore: newRevision.weightedScore.toFixed(4),
+            changedCriterionIds,
+            overallCommentChanged,
+          },
+        },
+      });
+
+      return {
+        competitionId: competition.id,
+        submissionId,
+        submissionScoreId: lockedScore.id,
+        previousRevision: {
+          id: supersededRevision.id,
+          revisionNumber: supersededRevision.revisionNumber,
+          revisionType: supersededRevision.revisionType,
+          status: supersededRevision.status,
+          previousRevisionId: supersededRevision.previousRevisionId,
+          weightedScore: supersededRevision.weightedScore.toFixed(4),
+          overallComment: supersededRevision.overallComment,
+          correctionReason: supersededRevision.correctionReason,
+          createdById: supersededRevision.createdById,
+          createdAt: supersededRevision.createdAt.toISOString(),
+        },
+        currentRevision: {
+          id: newRevision.id,
+          revisionNumber: newRevision.revisionNumber,
+          revisionType: newRevision.revisionType,
+          status: newRevision.status,
+          previousRevisionId: newRevision.previousRevisionId,
+          weightedScore: newRevision.weightedScore.toFixed(4),
+          overallComment: newRevision.overallComment,
+          correctionReason: newRevision.correctionReason,
+          createdById: newRevision.createdById,
+          createdAt: newRevision.createdAt.toISOString(),
+        },
+        criterionScores: insertedCriterionScores.map((row) => ({
+          id: row.id,
+          criterionId: row.criterionId,
+          criterionName: row.criterionName,
+          criterionMaxScore: row.criterionMaxScore,
+          criterionWeightBps: row.criterionWeightBps,
+          rawScore: row.rawScore.toFixed(2),
+          comment: row.comment,
+        })),
+      };
+    });
+  }
+
+  private decimalStringToScaledInt(rawDecimal: string): number {
+    const [intPart = '0', fracPart = '00'] = rawDecimal.split('.');
+    return Number.parseInt(intPart, 10) * 100 + Number.parseInt(fracPart.padEnd(2, '0'), 10);
   }
 
   /**

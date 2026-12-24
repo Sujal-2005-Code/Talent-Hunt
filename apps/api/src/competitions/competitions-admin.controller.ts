@@ -42,6 +42,10 @@ import {
 import { AddCompetitionJudgeDto } from './dto/add-competition-judge.dto';
 import { AssignSubmissionJudgeDto } from './dto/assign-submission-judge.dto';
 import { CancelCompetitionDto } from './dto/cancel-competition.dto';
+import {
+  CorrectSubmissionScoreDto,
+  type CorrectSubmissionScoreResponseContract,
+} from './dto/correct-submission-score.dto';
 import { CreateCompetitionDto } from './dto/create-competition.dto';
 import { CreateEvaluationCriterionDto } from './dto/create-evaluation-criterion.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
@@ -323,6 +327,26 @@ export class CompetitionsAdminController {
     }>
   > {
     const data = await this.judgingService.resolveConflict(user, competitionId, conflictId, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/submissions/:submissionId/scores/:submissionScoreId/corrections')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.CREATED)
+  async correctSubmissionScore(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('submissionId') submissionId: string,
+    @Param('submissionScoreId') submissionScoreId: string,
+    @Body() dto: CorrectSubmissionScoreDto,
+  ): Promise<ApiSuccessResponse<CorrectSubmissionScoreResponseContract>> {
+    const data = await this.judgingService.correctSubmissionScore(
+      user,
+      competitionId,
+      submissionId,
+      submissionScoreId,
+      dto,
+    );
     return createSuccessResponse(data);
   }
 }
