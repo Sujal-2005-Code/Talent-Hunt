@@ -470,6 +470,18 @@ export function PublicCompetitionDetailView({ slug }: PublicCompetitionDetailVie
                                 : ''}
                             </p>
                           ) : null}
+                          {currentRegistration.status === 'REGISTERED' &&
+                          competition.status === 'PUBLISHED' ? (
+                            <div className="pt-2">
+                              <Button variant="outline" size="sm" asChild>
+                                <Link
+                                  href={`/competitions/${encodeURIComponent(competition.slug)}/submission`}
+                                >
+                                  Manage Submission
+                                </Link>
+                              </Button>
+                            </div>
+                          ) : null}
                         </div>
                       ) : (
                         <p className="text-sm text-muted-foreground">

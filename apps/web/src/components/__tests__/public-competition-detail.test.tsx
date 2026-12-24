@@ -523,14 +523,74 @@ describe('Public Competition Detail & Registration (/competitions/[slug])', () =
     );
 
     expect(
-      await screen.findByText('Disqualified participations cannot re-register for this competition.'),
+      await screen.findByText(
+        'Disqualified participations cannot re-register for this competition.',
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText('DISQUALIFIED')).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'Register for Competition' }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Withdraw Registration' }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Withdraw Registration' })).not.toBeInTheDocument();
+  });
+
+  it('shows Manage Submission link for eligible REGISTERED participants even after submission window closes', async () => {
+    mockCompetitionDetailFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetitionDetails({
+                status: 'PUBLISHED',
+                phase: 'JUDGING',
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [
+                {
+                  id: 'reg_1',
+                  registrationType: 'INDIVIDUAL',
+                  status: 'REGISTERED',
+                  registeredAt: '2026-12-02T00:00:00.000Z',
+                  withdrawnAt: null,
+                  withdrawalReason: null,
+                  competition: {
+                    id: 'comp_1',
+                    slug: 'winter-open',
+                    title: 'Winter Open',
+                    participationMode: 'INDIVIDUAL',
+                    status: 'PUBLISHED',
+                    phase: 'JUDGING',
+                    registrationStart: '2026-12-01T00:00:00.000Z',
+                    registrationEnd: '2026-12-10T00:00:00.000Z',
+                    competitionStart: '2026-12-02T00:00:00.000Z',
+                    competitionEnd: '2026-12-20T00:00:00.000Z',
+                  },
+                },
+              ],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <PublicCompetitionDetailView slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const manageLink = await screen.findByRole('link', { name: 'Manage Submission' });
+    expect(manageLink).toHaveAttribute('href', '/competitions/winter-open/submission');
   });
 });
