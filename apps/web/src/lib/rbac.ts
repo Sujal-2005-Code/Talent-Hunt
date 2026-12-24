@@ -16,6 +16,8 @@ export const PERMISSION_KEYS = [
   'content:publish_self',
   'content:engage',
   'competition:participate',
+  'competition:manage',
+  'competition:manage_all',
   'talent:discover',
   'recruiter:manage_org',
   'opportunity:manage_self',
