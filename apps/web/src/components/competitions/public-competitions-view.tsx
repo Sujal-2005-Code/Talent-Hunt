@@ -132,15 +132,22 @@ export function PublicCompetitionsView() {
                       <span className="text-xs text-muted-foreground">
                         {competition.category ? competition.category.name : 'Open Category'}
                       </span>
-                      {competition.status === 'COMPLETED' ? (
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button variant="outline" size="sm" asChild>
-                          <Link
-                            href={`/competitions/${encodeURIComponent(competition.slug)}/results`}
-                          >
-                            View results
+                          <Link href={`/competitions/${encodeURIComponent(competition.slug)}`}>
+                            View details
                           </Link>
                         </Button>
-                      ) : null}
+                        {competition.status === 'COMPLETED' ? (
+                          <Button variant="outline" size="sm" asChild>
+                            <Link
+                              href={`/competitions/${encodeURIComponent(competition.slug)}/results`}
+                            >
+                              View results
+                            </Link>
+                          </Button>
+                        ) : null}
+                      </div>
                     </CardContent>
                   </Card>
                 ))}

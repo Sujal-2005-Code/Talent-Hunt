@@ -42,6 +42,10 @@ export interface PublicCompetitionSummary {
   }>;
 }
 
+export interface PublicCompetitionDetails extends PublicCompetitionSummary {
+  rules: string;
+}
+
 export interface PublicCompetitionsListResponse {
   competitions: PublicCompetitionSummary[];
   pagination: {
@@ -74,4 +78,15 @@ export async function listPublicCompetitions(params?: {
     method: 'GET',
   });
   return response.data;
+}
+
+export async function getPublicCompetitionBySlug(slug: string): Promise<PublicCompetitionDetails> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ competition: PublicCompetitionDetails }>>(
+    `/api/competitions/${encodeURIComponent(slug)}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data.competition;
 }

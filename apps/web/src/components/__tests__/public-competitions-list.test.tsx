@@ -253,6 +253,10 @@ describe('Public Competition Listing (/competitions)', () => {
 
     expect(await screen.findByText('Page One Finals')).toBeInTheDocument();
     expect(screen.queryByText('Loading competitions...')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'View details' })).toHaveAttribute(
+      'href',
+      '/competitions/spring%2Ffinals%3Fv%3D1',
+    );
     expect(screen.getByRole('link', { name: 'View results' })).toHaveAttribute(
       'href',
       '/competitions/spring%2Ffinals%3Fv%3D1/results',
