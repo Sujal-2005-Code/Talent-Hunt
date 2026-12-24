@@ -1,7 +1,8 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import HomePage from '@/app/page';
+import { AuthProvider, type AuthUser } from '@/components/auth/auth-provider';
 import { AppShell } from '@/components/layout/app-shell';
 import { Footer } from '@/components/layout/footer';
 import { MobileNav } from '@/components/layout/mobile-nav';
@@ -106,5 +107,140 @@ describe('Public Landing Page', () => {
     // Verify category Tabs interaction
     await user.click(screen.getByRole('tab', { name: 'Visual & Digital' }));
     expect(screen.getByText('Editorial Photography')).toBeVisible();
+  });
+});
+
+function mockAuthSession(authUser: AuthUser | null) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/api/auth/me')) {
+      if (!authUser) {
+        return new Response(JSON.stringify({ message: 'Unauthorized' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: authUser,
+          timestamp: '2026-12-24T15:00:00.000Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch URL in test: ${url}`);
+  });
+}
+
+describe('Admin Navigation Visibility', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shows Admin Competitions in desktop navbar and mobile drawer for ADMIN and SUPER_ADMIN with both permissions', async () => {
+    const user = userEvent.setup();
+
+    for (const role of ['ADMIN', 'SUPER_ADMIN'] as const) {
+      mockAuthSession({
+        id: `user_${role}`,
+        fullName: `${role} User`,
+        email: `${role.toLowerCase()}@talenthunt.test`,
+        role,
+        roles: [role],
+        permissions: ['admin:access', 'competition:manage'],
+        onboardingComplete: true,
+        status: 'ACTIVE',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      });
+
+      const { unmount } = render(
+        <AuthProvider>
+          <Navbar />
+        </AuthProvider>,
+      );
+
+      const desktopLink = await screen.findByRole('link', { name: 'Admin Competitions' });
+      expect(desktopLink).toHaveAttribute('href', '/admin/competitions');
+
+      await user.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByRole('link', { name: 'Admin Competitions' })).toHaveAttribute(
+        'href',
+        '/admin/competitions',
+      );
+
+      unmount();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('hides Admin Competitions for anonymous users, TALENT users, and users missing either permission', async () => {
+    const user = userEvent.setup();
+    const unauthorizedUsers: Array<AuthUser | null> = [
+      null,
+      {
+        id: 'talent_1',
+        fullName: 'Talent User',
+        email: 'talent@talenthunt.test',
+        role: 'TALENT',
+        roles: ['TALENT'],
+        permissions: ['competition:participate'],
+        onboardingComplete: true,
+        status: 'ACTIVE',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'admin_missing_manage',
+        fullName: 'Partial Admin 1',
+        email: 'partial1@talenthunt.test',
+        role: 'ADMIN',
+        roles: ['ADMIN'],
+        permissions: ['admin:access'],
+        onboardingComplete: true,
+        status: 'ACTIVE',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: 'admin_missing_access',
+        fullName: 'Partial Admin 2',
+        email: 'partial2@talenthunt.test',
+        role: 'ADMIN',
+        roles: ['ADMIN'],
+        permissions: ['competition:manage'],
+        onboardingComplete: true,
+        status: 'ACTIVE',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+
+    for (const candidate of unauthorizedUsers) {
+      mockAuthSession(candidate);
+
+      const { unmount } = render(
+        <AuthProvider>
+          <Navbar />
+        </AuthProvider>,
+      );
+
+      await waitFor(() => {
+        if (candidate) {
+          expect(screen.getByText(candidate.fullName)).toBeInTheDocument();
+        } else {
+          expect(screen.getByRole('link', { name: 'Sign In' })).toBeInTheDocument();
+        }
+      });
+
+      expect(screen.queryByRole('link', { name: 'Admin Competitions' })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+      const dialog = screen.getByRole('dialog');
+      expect(
+        within(dialog).queryByRole('link', { name: 'Admin Competitions' }),
+      ).not.toBeInTheDocument();
+
+      unmount();
+      vi.restoreAllMocks();
+    }
   });
 });

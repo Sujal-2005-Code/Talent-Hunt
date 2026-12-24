@@ -5,7 +5,13 @@ import Link from 'next/link';
 import { LogOut, Menu } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { PRIMARY_NAV_ITEMS, SECONDARY_NAV_ITEMS } from '@/components/layout/nav-items';
-import { filterAuthorizedNavigation, getUserRoles, hasPermission, hasRole } from '@/lib/rbac';
+import {
+  filterAuthorizedNavigation,
+  getUserRoles,
+  hasPermission,
+  hasRole,
+  isAuthorized,
+} from '@/lib/rbac';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -74,6 +80,14 @@ export function Navbar() {
               {hasPermission(user, 'content:engage') ? (
                 <Button variant="outline" size="sm" asChild>
                   <Link href="/saved">Saved</Link>
+                </Button>
+              ) : null}
+              {isAuthorized(user, {
+                roles: ['ADMIN', 'SUPER_ADMIN'],
+                permissions: ['admin:access', 'competition:manage'],
+              }) ? (
+                <Button variant="outline" size="sm" asChild>
+                  <Link href="/admin/competitions">Admin Competitions</Link>
                 </Button>
               ) : null}
               {user.onboardingComplete === false ? (
@@ -157,6 +171,16 @@ export function Navbar() {
                         <DialogClose asChild>
                           <Button variant="outline" className="w-full" asChild>
                             <Link href="/saved">Saved</Link>
+                          </Button>
+                        </DialogClose>
+                      ) : null}
+                      {isAuthorized(user, {
+                        roles: ['ADMIN', 'SUPER_ADMIN'],
+                        permissions: ['admin:access', 'competition:manage'],
+                      }) ? (
+                        <DialogClose asChild>
+                          <Button variant="outline" className="w-full" asChild>
+                            <Link href="/admin/competitions">Admin Competitions</Link>
                           </Button>
                         </DialogClose>
                       ) : null}
