@@ -32,6 +32,7 @@ import type {
   CorrectSubmissionScoreResponseContract,
 } from './dto/correct-submission-score.dto';
 import type { DeclareJudgeConflictDto } from './dto/declare-judge-conflict.dto';
+import type { ListEligibleJudgesQueryDto } from './dto/list-eligible-judges-query.dto';
 import type { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
 import type { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
 import type { ResolveJudgeConflictDto } from './dto/resolve-judge-conflict.dto';
@@ -59,6 +60,23 @@ export interface CompetitionJudgeResponse {
   removedReason: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface EligibleJudgeCandidateResponse {
+  userId: string;
+  fullName: string;
+  email: string;
+  username: string | null;
+}
+
+export interface ListEligibleJudgesResponse {
+  judges: EligibleJudgeCandidateResponse[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }
 
 export interface SubmissionJudgeAssignmentResponse {
@@ -328,6 +346,101 @@ export class CompetitionsJudgingService {
     });
 
     return { judges: judges.map((judge) => this.toJudgeResponse(judge)) };
+  }
+
+  async listEligibleJudges(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    query: ListEligibleJudgesQueryDto,
+  ): Promise<ListEligibleJudgesResponse> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+
+    const competition = await this.prisma.competition.findUnique({
+      where: { id: competitionId },
+      select: { id: true, status: true, createdById: true },
+    });
+
+    if (!competition) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    this.assertCanManageCompetition(authUser, competition.createdById);
+
+    if (
+      competition.status !== CompetitionStatus.DRAFT &&
+      competition.status !== CompetitionStatus.PUBLISHED
+    ) {
+      throw new ConflictException(
+        `Judges cannot be added when competition status is ${competition.status}.`,
+      );
+    }
+
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.UserWhereInput = {
+      status: AccountStatus.ACTIVE,
+      emailVerified: true,
+      OR: [{ role: UserRole.JUDGE }, { userRoles: { some: { role: { name: UserRole.JUDGE } } } }],
+      competitionJudges: {
+        none: {
+          competitionId: competition.id,
+        },
+      },
+      ...(query.search
+        ? {
+            AND: [
+              {
+                OR: [
+                  { fullName: { contains: query.search, mode: 'insensitive' } },
+                  { email: { contains: query.search, mode: 'insensitive' } },
+                  {
+                    userProfile: {
+                      is: { username: { contains: query.search, mode: 'insensitive' } },
+                    },
+                  },
+                ],
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const [total, users] = await Promise.all([
+      this.prisma.user.count({ where }),
+      this.prisma.user.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          fullName: true,
+          email: true,
+          userProfile: {
+            select: {
+              username: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      judges: users.map((user) => ({
+        userId: user.id,
+        fullName: user.fullName,
+        email: user.email,
+        username: user.userProfile?.username ?? null,
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
   }
 
   async removeCompetitionJudge(

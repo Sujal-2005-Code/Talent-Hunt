@@ -27,6 +27,7 @@ import {
   type CompetitionJudgeResponse,
   CompetitionsJudgingService,
   type JudgeConflictDeclarationResponse,
+  type ListEligibleJudgesResponse,
   type SubmissionAssignmentMutationResponse,
 } from './competitions-judging.service';
 import {
@@ -56,6 +57,7 @@ import { CreateCompetitionDto } from './dto/create-competition.dto';
 import { CreateEvaluationCriterionDto } from './dto/create-evaluation-criterion.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
 import { ListAdminSubmissionsQueryDto } from './dto/list-admin-submissions-query.dto';
+import { ListEligibleJudgesQueryDto } from './dto/list-eligible-judges-query.dto';
 import { PublishCompetitionResultsDto } from './dto/publish-competition-results.dto';
 import { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
 import { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
@@ -266,6 +268,17 @@ export class CompetitionsAdminController {
     @Param('competitionId') competitionId: string,
   ): Promise<ApiSuccessResponse<{ judges: CompetitionJudgeResponse[] }>> {
     const data = await this.judgingService.listCompetitionJudges(user, competitionId);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/judges/eligible')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listEligibleJudges(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Query() query: ListEligibleJudgesQueryDto,
+  ): Promise<ApiSuccessResponse<ListEligibleJudgesResponse>> {
+    const data = await this.judgingService.listEligibleJudges(user, competitionId, query);
     return createSuccessResponse(data);
   }
 
