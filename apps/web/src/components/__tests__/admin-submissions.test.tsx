@@ -161,8 +161,8 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
     expect(screen.getByText('Submitted: Not submitted')).toBeInTheDocument();
     expect(screen.getByText('Reopen until: 2026-12-26 10:00 UTC')).toBeInTheDocument();
 
-    // Read-only: no lock or reopen controls
-    expect(screen.queryByRole('button', { name: /lock/i })).not.toBeInTheDocument();
+    // Before judgingStart -> bulk lock is disabled, and no reopen controls exist
+    expect(screen.getByRole('button', { name: 'Lock Eligible Submissions' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: /reopen/i })).not.toBeInTheDocument();
   });
 
@@ -351,5 +351,196 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
     await waitFor(() => {
       expect(screen.getByText('No submissions found')).toBeInTheDocument();
     });
+  });
+
+  it('enforces bulk lock lifecycle boundaries, confirmation/cancel, pending guard, summary, and refresh', async () => {
+    const user = userEvent.setup();
+    const pastJudgingStart = new Date(Date.now() - 3600_000).toISOString();
+    let listCalls = 0;
+    let lockCalls = 0;
+    let resolveLock: ((res: Response) => void) | null = null;
+    let competitionStatus: 'COMPLETED' | 'PUBLISHED' = 'COMPLETED';
+
+    mockAdminSubmissionsFetch(buildAdminUser(), (url, init) => {
+      if (url.endsWith('/submissions/lock') && init?.method === 'POST') {
+        lockCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolveLock = resolve;
+        });
+      }
+
+      listCalls += 1;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            competition: {
+              id: 'comp_1',
+              status: competitionStatus,
+              judgingStart: pastJudgingStart,
+            },
+            submissions: [
+              {
+                id: 'sub_1',
+                title: 'Final Entry',
+                status: lockCalls > 0 ? 'LOCKED' : 'SUBMITTED',
+                currentVersion: 1,
+                submittedAt: '2026-12-25T08:00:00.000Z',
+                reopenUntil: null,
+                registration: {
+                  id: 'reg_1',
+                  registrationType: 'INDIVIDUAL',
+                  status: 'REGISTERED',
+                  participant: { userId: 'u_1', username: 'user1', displayName: 'User One' },
+                  team: null,
+                },
+              },
+            ],
+            pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const completedRender = render(
+      <AuthProvider>
+        <AdminSubmissionsManager competitionId="comp_1" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('Final Entry')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lock Eligible Submissions' })).toBeDisabled();
+    expect(
+      screen.getByText('Bulk locking is only available while the competition is PUBLISHED.'),
+    ).toBeInTheDocument();
+    completedRender.unmount();
+
+    competitionStatus = 'PUBLISHED';
+    render(
+      <AuthProvider>
+        <AdminSubmissionsManager competitionId="comp_1" />
+      </AuthProvider>,
+    );
+
+    const lockButton = await screen.findByRole('button', { name: 'Lock Eligible Submissions' });
+    expect(lockButton).toBeEnabled();
+
+    // Open and cancel
+    await user.click(lockButton);
+    expect(screen.getByText('Confirm Bulk Submission Lock')).toBeInTheDocument();
+    expect(screen.getByText(/Unsubmitted DRAFT entries/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(lockCalls).toBe(0);
+
+    // Confirm and verify pending state prevents duplicate calls
+    await user.click(lockButton);
+    const confirmButton = screen.getByRole('button', { name: 'Confirm & Lock' });
+    await user.click(confirmButton);
+    expect(lockCalls).toBe(1);
+    expect(screen.getByRole('button', { name: 'Locking...' })).toBeDisabled();
+
+    resolveLock!(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            competitionId: 'comp_1',
+            lockedCount: 1,
+            skippedAlreadyLockedCount: 0,
+            unsubmittedDraftCount: 2,
+            excludedCount: 1,
+            lockedAt: '2026-12-25T10:30:00.000Z',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    expect(await screen.findByText('Eligible submissions locked.')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Locked: 1 · Already locked: 0 · Unsubmitted drafts skipped: 2 · Excluded: 1/,
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(listCalls).toBe(3);
+      expect(screen.getAllByText('LOCKED').length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it('handles 403, 409 conflict refresh, and network errors on bulk lock without claiming success', async () => {
+    const user = userEvent.setup();
+    const pastJudgingStart = new Date(Date.now() - 3600_000).toISOString();
+    let listCalls = 0;
+    let lockMode: '403' | '409' | 'network' = '403';
+
+    mockAdminSubmissionsFetch(buildAdminUser(), (url, init) => {
+      if (url.endsWith('/submissions/lock') && init?.method === 'POST') {
+        if (lockMode === '403') {
+          return new Response(JSON.stringify({ message: 'Forbidden lock' }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (lockMode === '409') {
+          return new Response(JSON.stringify({ message: 'Competition status changed.' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return Promise.reject(new TypeError('Network error'));
+      }
+
+      listCalls += 1;
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            competition: {
+              id: 'comp_1',
+              status: 'PUBLISHED',
+              judgingStart: pastJudgingStart,
+            },
+            submissions: [],
+            pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    render(
+      <AuthProvider>
+        <AdminSubmissionsManager competitionId="comp_1" />
+      </AuthProvider>,
+    );
+
+    const lockButton = await screen.findByRole('button', { name: 'Lock Eligible Submissions' });
+    expect(listCalls).toBe(1);
+
+    // 403
+    await user.click(lockButton);
+    await user.click(screen.getByRole('button', { name: 'Confirm & Lock' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Forbidden lock');
+    expect(screen.queryByText('Eligible submissions locked.')).not.toBeInTheDocument();
+    expect(listCalls).toBe(1);
+
+    // 409 refreshes list while keeping error visible
+    lockMode = '409';
+    await user.click(lockButton);
+    await user.click(screen.getByRole('button', { name: 'Confirm & Lock' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Competition status changed.');
+    await waitFor(() => {
+      expect(listCalls).toBe(2);
+    });
+    expect(screen.queryByText('Eligible submissions locked.')).not.toBeInTheDocument();
+
+    // Network error
+    lockMode = 'network';
+    await user.click(lockButton);
+    await user.click(screen.getByRole('button', { name: 'Confirm & Lock' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network error');
+    expect(screen.queryByText('Eligible submissions locked.')).not.toBeInTheDocument();
   });
 });

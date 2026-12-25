@@ -2,12 +2,20 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { FileText } from 'lucide-react';
+import { CheckCircle2, FileText, Lock } from 'lucide-react';
 import { RoleGuard } from '@/components/auth/role-guard';
 import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -16,6 +24,8 @@ import {
   type AdminCompetitionSubmissionsListResponse,
   type AdminSubmissionStatus,
   listAdminCompetitionSubmissions,
+  lockAdminCompetitionSubmissions,
+  type LockCompetitionSubmissionsResponse,
 } from '@/lib/competitions-admin-api';
 import { ApiError, getErrorMessage } from '@/lib/errors';
 
@@ -28,7 +38,11 @@ type ViewState =
   | { status: 'forbidden'; message: string }
   | { status: 'not_found'; message: string }
   | { status: 'error'; message: string }
-  | { status: 'ready'; data: AdminCompetitionSubmissionsListResponse };
+  | {
+      status: 'ready';
+      data: AdminCompetitionSubmissionsListResponse;
+      evaluatedAtMs: number;
+    };
 
 const STATUS_FILTER_OPTIONS: ReadonlyArray<{
   value: '' | AdminSubmissionStatus;
@@ -53,6 +67,12 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
   const [statusFilter, setStatusFilter] = React.useState<'' | AdminSubmissionStatus>('');
   const [page, setPage] = React.useState(1);
   const [state, setState] = React.useState<ViewState>({ status: 'loading' });
+  const [isLocking, setIsLocking] = React.useState(false);
+  const [lockConfirmOpen, setLockConfirmOpen] = React.useState(false);
+  const [lockResult, setLockResult] = React.useState<LockCompetitionSubmissionsResponse | null>(
+    null,
+  );
+  const [lockError, setLockError] = React.useState<string | null>(null);
 
   const fetchSubmissions = React.useCallback(
     async (targetPage: number, targetStatus: '' | AdminSubmissionStatus) => {
@@ -62,7 +82,7 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
           limit: 20,
           ...(targetStatus ? { status: targetStatus } : {}),
         });
-        setState({ status: 'ready', data });
+        setState({ status: 'ready', data, evaluatedAtMs: Date.now() });
       } catch (error) {
         if (error instanceof ApiError && error.statusCode === 403) {
           setState({ status: 'forbidden', message: getErrorMessage(error) });
@@ -87,7 +107,7 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
     })
       .then((data) => {
         if (!cancelled) {
-          setState({ status: 'ready', data });
+          setState({ status: 'ready', data, evaluatedAtMs: Date.now() });
         }
       })
       .catch((error: unknown) => {
@@ -125,6 +145,48 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
     setPage(nextPage);
   }, []);
 
+  const judgingStartMs =
+    state.status === 'ready' ? new Date(state.data.competition.judgingStart).getTime() : Number.NaN;
+  const isPublished = state.status === 'ready' && state.data.competition.status === 'PUBLISHED';
+  const hasJudgingStarted =
+    state.status === 'ready' &&
+    !Number.isNaN(judgingStartMs) &&
+    state.evaluatedAtMs >= judgingStartMs;
+  const canLockSubmissions = isPublished && hasJudgingStarted;
+
+  const handleConfirmLock = React.useCallback(async () => {
+    if (isLocking || state.status !== 'ready' || !canLockSubmissions) {
+      return;
+    }
+
+    setIsLocking(true);
+    setLockError(null);
+    setLockResult(null);
+
+    try {
+      const result = await lockAdminCompetitionSubmissions(competitionId);
+      setLockResult(result);
+      setLockConfirmOpen(false);
+      await fetchSubmissions(page, statusFilter);
+    } catch (error) {
+      setLockConfirmOpen(false);
+      setLockError(getErrorMessage(error));
+      if (error instanceof ApiError && error.statusCode === 409) {
+        await fetchSubmissions(page, statusFilter);
+      }
+    } finally {
+      setIsLocking(false);
+    }
+  }, [
+    canLockSubmissions,
+    competitionId,
+    fetchSubmissions,
+    isLocking,
+    page,
+    state.status,
+    statusFilter,
+  ]);
+
   return (
     <div className="space-y-6">
       <div>
@@ -159,28 +221,84 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
             </CardDescription>
           )}
         </CardHeader>
-        <CardContent className="border-t border-border pt-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <label htmlFor="admin-submissions-status-filter" className="text-xs font-medium">
-              Filter by status
-            </label>
-            <select
-              id="admin-submissions-status-filter"
-              value={statusFilter}
-              onChange={(event) =>
-                handleStatusChange(event.target.value as '' | AdminSubmissionStatus)
-              }
-              className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {STATUS_FILTER_OPTIONS.map((option) => (
-                <option key={option.value || 'all'} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+        <CardContent className="space-y-4 border-t border-border pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label htmlFor="admin-submissions-status-filter" className="text-xs font-medium">
+                Filter by status
+              </label>
+              <select
+                id="admin-submissions-status-filter"
+                value={statusFilter}
+                onChange={(event) =>
+                  handleStatusChange(event.target.value as '' | AdminSubmissionStatus)
+                }
+                className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {STATUS_FILTER_OPTIONS.map((option) => (
+                  <option key={option.value || 'all'} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {state.status === 'ready' ? (
+              <div className="flex flex-col items-start gap-1.5 sm:items-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!canLockSubmissions || isLocking}
+                  onClick={() => {
+                    setLockError(null);
+                    setLockConfirmOpen(true);
+                  }}
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  {isLocking ? 'Locking...' : 'Lock Eligible Submissions'}
+                </Button>
+                {!isPublished ? (
+                  <span className="text-xs text-muted-foreground">
+                    Bulk locking is only available while the competition is PUBLISHED.
+                  </span>
+                ) : !hasJudgingStarted ? (
+                  <span className="text-xs text-muted-foreground">
+                    Bulk locking becomes available at judgingStart.
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </CardContent>
       </Card>
+
+      {lockResult ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-medium">Eligible submissions locked.</p>
+            <p className="text-xs text-muted-foreground">
+              Locked: {lockResult.lockedCount} · Already locked:{' '}
+              {lockResult.skippedAlreadyLockedCount} · Unsubmitted drafts skipped:{' '}
+              {lockResult.unsubmittedDraftCount} · Excluded: {lockResult.excludedCount} · Locked at:{' '}
+              {formatUtcTimestamp(lockResult.lockedAt)}
+            </p>
+          </div>
+        </div>
+      ) : null}
+
+      {lockError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-border bg-background px-4 py-3 text-sm text-foreground"
+        >
+          {lockError}
+        </div>
+      ) : null}
 
       {state.status === 'loading' ? (
         <Card>
@@ -310,6 +428,35 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
           ) : null}
         </div>
       ) : null}
+
+      <Dialog
+        open={lockConfirmOpen}
+        onOpenChange={(open) => !isLocking && setLockConfirmOpen(open)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Bulk Submission Lock</DialogTitle>
+            <DialogDescription>
+              Locking permanently freezes eligible SUBMITTED entries for judging. Unsubmitted DRAFT
+              entries, already LOCKED entries, and disqualified or ineligible entries will be
+              skipped.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isLocking}
+              onClick={() => setLockConfirmOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="button" disabled={isLocking} onClick={() => void handleConfirmLock()}>
+              {isLocking ? 'Locking...' : 'Confirm & Lock'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

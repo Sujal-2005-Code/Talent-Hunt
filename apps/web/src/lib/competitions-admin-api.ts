@@ -104,6 +104,27 @@ export interface ListAdminSubmissionsParams {
   limit?: number;
 }
 
+export interface LockCompetitionSubmissionsResponse {
+  competitionId: string;
+  lockedCount: number;
+  skippedAlreadyLockedCount: number;
+  unsubmittedDraftCount: number;
+  excludedCount: number;
+  lockedAt: string;
+}
+
+export async function lockAdminCompetitionSubmissions(
+  competitionId: string,
+): Promise<LockCompetitionSubmissionsResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<LockCompetitionSubmissionsResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions/lock`,
+    {
+      method: 'POST',
+    },
+  );
+  return response.data;
+}
+
 export async function listAdminCompetitionSubmissions(
   competitionId: string,
   params?: ListAdminSubmissionsParams,
