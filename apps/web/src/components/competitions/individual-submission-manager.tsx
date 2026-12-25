@@ -30,7 +30,10 @@ import {
 import {
   getMyRegistrations,
   type IndividualRegistrationSummary,
+  type MyRegistrationsResponse,
 } from '@/lib/competitions-registration-api';
+
+type TeamMembershipSummary = MyRegistrationsResponse['teamMemberships'][number];
 import {
   attachSubmissionMedia,
   createSubmissionDraft,
@@ -123,6 +126,23 @@ const EMPTY_FORM: FormValues = {
   externalLinksText: '',
 };
 
+type SubmissionAccess =
+  | {
+      kind: 'INDIVIDUAL';
+      registration: IndividualRegistrationSummary;
+      canManageTextAndSubmit: boolean;
+      canAttachMedia: boolean;
+      canDetachMedia: boolean;
+    }
+  | {
+      kind: 'TEAM';
+      teamMembership: TeamMembershipSummary;
+      isLeader: boolean;
+      canManageTextAndSubmit: boolean;
+      canAttachMedia: boolean;
+      canDetachMedia: boolean;
+    };
+
 type LoadState =
   | { status: 'loading' }
   | { status: 'unavailable'; title: string; message: string }
@@ -131,7 +151,7 @@ type LoadState =
   | {
       status: 'ready';
       competition: PublicCompetitionDetails;
-      registration: IndividualRegistrationSummary;
+      access: SubmissionAccess;
       submission: SubmissionDraftResponse | null;
       evaluatedAtMs: number;
     };
@@ -155,6 +175,158 @@ function selectCompetitionRegistration(
     return null;
   }
   return matching.find((item) => item.status === 'REGISTERED') ?? matching[0] ?? null;
+}
+
+function selectCompetitionTeamMembership(
+  memberships: TeamMembershipSummary[],
+  competition: PublicCompetitionDetails,
+): TeamMembershipSummary | null {
+  const matching = memberships.filter(
+    (item) =>
+      item.team.competition.id === competition.id ||
+      item.team.competition.slug === competition.slug,
+  );
+  if (matching.length === 0) {
+    return null;
+  }
+  return (
+    matching.find((item) => item.status === 'ACCEPTED' && item.team.status === 'REGISTERED') ??
+    matching.find((item) => item.status === 'ACCEPTED') ??
+    matching[0] ??
+    null
+  );
+}
+
+type SubmissionAccessResolution =
+  | { eligible: true; access: SubmissionAccess }
+  | { eligible: false; title: string; message: string };
+
+function resolveSubmissionAccess(
+  competition: PublicCompetitionDetails,
+  registrations: MyRegistrationsResponse,
+): SubmissionAccessResolution {
+  if (competition.status !== 'PUBLISHED') {
+    return {
+      eligible: false,
+      title: 'Submission workspace unavailable',
+      message: `Submissions can only be accessed while the competition is PUBLISHED (current status: ${competition.status}).`,
+    };
+  }
+
+  const individualReg = selectCompetitionRegistration(
+    registrations.individualRegistrations,
+    competition,
+  );
+  const teamMembership = selectCompetitionTeamMembership(
+    registrations.teamMemberships,
+    competition,
+  );
+
+  if (competition.participationMode === 'INDIVIDUAL') {
+    if (!individualReg || individualReg.status !== 'REGISTERED') {
+      return {
+        eligible: false,
+        title: 'Active registration required',
+        message:
+          individualReg?.status === 'DISQUALIFIED'
+            ? 'Your participation in this competition is disqualified and cannot manage submissions.'
+            : 'An active individual registration is required before managing a submission.',
+      };
+    }
+
+    return {
+      eligible: true,
+      access: {
+        kind: 'INDIVIDUAL',
+        registration: individualReg,
+        canManageTextAndSubmit: true,
+        canAttachMedia: true,
+        canDetachMedia: true,
+      },
+    };
+  }
+
+  if (competition.participationMode === 'TEAM') {
+    if (
+      !teamMembership ||
+      teamMembership.status !== 'ACCEPTED' ||
+      teamMembership.team.status !== 'REGISTERED'
+    ) {
+      return {
+        eligible: false,
+        title: 'Registered team required',
+        message:
+          'An accepted membership in a registered team is required before managing a team submission.',
+      };
+    }
+
+    const isLeader = teamMembership.role === 'LEADER';
+    return {
+      eligible: true,
+      access: {
+        kind: 'TEAM',
+        teamMembership,
+        isLeader,
+        canManageTextAndSubmit: isLeader,
+        canAttachMedia: true,
+        canDetachMedia: isLeader,
+      },
+    };
+  }
+
+  if (competition.participationMode === 'BOTH') {
+    if (teamMembership && teamMembership.status === 'ACCEPTED') {
+      if (teamMembership.team.status !== 'REGISTERED') {
+        return {
+          eligible: false,
+          title: 'Registered team required',
+          message:
+            'An accepted membership in a registered team is required before managing a team submission.',
+        };
+      }
+
+      const isLeader = teamMembership.role === 'LEADER';
+      return {
+        eligible: true,
+        access: {
+          kind: 'TEAM',
+          teamMembership,
+          isLeader,
+          canManageTextAndSubmit: isLeader,
+          canAttachMedia: true,
+          canDetachMedia: isLeader,
+        },
+      };
+    }
+
+    if (individualReg?.status === 'REGISTERED') {
+      return {
+        eligible: true,
+        access: {
+          kind: 'INDIVIDUAL',
+          registration: individualReg,
+          canManageTextAndSubmit: true,
+          canAttachMedia: true,
+          canDetachMedia: true,
+        },
+      };
+    }
+
+    return {
+      eligible: false,
+      title: 'Active registration required',
+      message:
+        individualReg?.status === 'DISQUALIFIED'
+          ? 'Your participation in this competition is disqualified and cannot manage submissions.'
+          : 'An active individual registration or accepted membership in a registered team is required before managing a submission.',
+    };
+  }
+
+  return {
+    eligible: false,
+    title: 'Submission workspace unavailable',
+    message: 'Submissions are not supported for this competition participation mode.',
+  };
 }
 
 function formValuesFromSubmission(submission: SubmissionDraftResponse | null): FormValues {
@@ -325,41 +497,12 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
         return;
       }
 
-      if (competition.participationMode !== 'INDIVIDUAL') {
+      const accessResolution = resolveSubmissionAccess(competition, registrations);
+      if (!accessResolution.eligible) {
         setLoadState({
           status: 'ineligible',
-          title: 'Individual submission unavailable',
-          message:
-            'This competition uses team participation. Individual submission drafts are not supported here.',
-          competition,
-        });
-        return;
-      }
-
-      if (competition.status !== 'PUBLISHED') {
-        setLoadState({
-          status: 'ineligible',
-          title: 'Submission workspace unavailable',
-          message: `Submissions can only be accessed while the competition is PUBLISHED (current status: ${competition.status}).`,
-          competition,
-        });
-        return;
-      }
-
-      const registration = selectCompetitionRegistration(
-        registrations.individualRegistrations,
-        competition,
-      );
-
-      if (!registration || registration.status !== 'REGISTERED') {
-        const message =
-          registration?.status === 'DISQUALIFIED'
-            ? 'Your participation in this competition is disqualified and cannot manage submissions.'
-            : 'An active individual registration is required before managing a submission.';
-        setLoadState({
-          status: 'ineligible',
-          title: 'Active registration required',
-          message,
+          title: accessResolution.title,
+          message: accessResolution.message,
           competition,
         });
         return;
@@ -390,7 +533,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
       setLoadState({
         status: 'ready',
         competition,
-        registration,
+        access: accessResolution.access,
         submission,
         evaluatedAtMs: Date.now(),
       });
@@ -431,41 +574,12 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
 
       if (cancelled) return;
 
-      if (competition.participationMode !== 'INDIVIDUAL') {
+      const accessResolution = resolveSubmissionAccess(competition, registrations);
+      if (!accessResolution.eligible) {
         setLoadState({
           status: 'ineligible',
-          title: 'Individual submission unavailable',
-          message:
-            'This competition uses team participation. Individual submission drafts are not supported here.',
-          competition,
-        });
-        return;
-      }
-
-      if (competition.status !== 'PUBLISHED') {
-        setLoadState({
-          status: 'ineligible',
-          title: 'Submission workspace unavailable',
-          message: `Submissions can only be accessed while the competition is PUBLISHED (current status: ${competition.status}).`,
-          competition,
-        });
-        return;
-      }
-
-      const registration = selectCompetitionRegistration(
-        registrations.individualRegistrations,
-        competition,
-      );
-
-      if (!registration || registration.status !== 'REGISTERED') {
-        const message =
-          registration?.status === 'DISQUALIFIED'
-            ? 'Your participation in this competition is disqualified and cannot manage submissions.'
-            : 'An active individual registration is required before managing a submission.';
-        setLoadState({
-          status: 'ineligible',
-          title: 'Active registration required',
-          message,
+          title: accessResolution.title,
+          message: accessResolution.message,
           competition,
         });
         return;
@@ -498,7 +612,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
       setLoadState({
         status: 'ready',
         competition,
-        registration,
+        access: accessResolution.access,
         submission,
         evaluatedAtMs: Date.now(),
       });
@@ -518,7 +632,15 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
   }, [loadWorkspace]);
 
   const handleSaveDraft = React.useCallback(async () => {
-    if (isMutating || isUploadingMedia || isMutatingMedia || loadState.status !== 'ready') return;
+    if (
+      isMutating ||
+      isUploadingMedia ||
+      isMutatingMedia ||
+      loadState.status !== 'ready' ||
+      !loadState.access.canManageTextAndSubmit
+    ) {
+      return;
+    }
 
     const validated = validateAndNormalizeForm(formValues);
     if (validated.error || !validated.payload) {
@@ -562,6 +684,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
       isMutatingMedia ||
       pendingAttach !== null ||
       loadState.status !== 'ready' ||
+      !loadState.access.canManageTextAndSubmit ||
       !loadState.submission
     ) {
       return;
@@ -795,6 +918,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
         isUploadingMedia ||
         isMutatingMedia ||
         loadState.status !== 'ready' ||
+        !loadState.access.canDetachMedia ||
         loadState.submission === null
       ) {
         return;
@@ -900,7 +1024,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
     );
   }
 
-  const { competition, submission, evaluatedAtMs } = loadState;
+  const { competition, access, submission, evaluatedAtMs } = loadState;
   const nowMs = evaluatedAtMs;
   const compStartMs = new Date(competition.competitionStart).getTime();
   const subEndMs = new Date(competition.submissionEnd).getTime();
@@ -919,11 +1043,15 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
     nowMs < reopenUntilMs &&
     nowMs < judgingStartMs;
 
-  const canCreateDraft = submission === null && isNormalWindowOpen;
-  const canEditOrSubmitDraft =
+  const isDraftWindowOpen =
     submission !== null &&
     submission.status === 'DRAFT' &&
     (submission.reopenUntil !== null ? isReopenedWindowOpen : isNormalWindowOpen);
+
+  const canCreateDraft = access.canManageTextAndSubmit && submission === null && isNormalWindowOpen;
+  const canEditOrSubmitDraft = access.canManageTextAndSubmit && isDraftWindowOpen;
+  const canAttachMedia = access.canAttachMedia && isDraftWindowOpen;
+  const canDetachMedia = access.canDetachMedia && isDraftWindowOpen;
 
   const isDirty = submission !== null && !areFormValuesEqual(formValues, savedFormValues);
   const canFinalize =
@@ -956,9 +1084,13 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
             <Badge variant={submission?.status === 'SUBMITTED' ? 'default' : 'outline'}>
               {submission ? submission.status : 'NO_DRAFT'}
             </Badge>
+            {access.kind === 'TEAM' ? (
+              <Badge variant="outline">TEAM · {access.teamMembership.role}</Badge>
+            ) : null}
           </div>
           <CardTitle className="th-h1">{competition.title} — Submission</CardTitle>
           <CardDescription>
+            {access.kind === 'TEAM' ? `Team: ${access.teamMembership.team.name} · ` : ''}
             Submissions close: {formatUtcTimestamp(competition.submissionEnd)}
           </CardDescription>
         </CardHeader>
@@ -1001,8 +1133,16 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
       {submission === null && !canCreateDraft ? (
         <EmptyState
           icon={<FileText className="h-5 w-5" />}
-          title="Submission window closed"
-          description="No submission draft was created while the submission window was open."
+          title={
+            access.kind === 'TEAM' && !access.isLeader && isNormalWindowOpen
+              ? 'Team draft not created yet'
+              : 'Submission window closed'
+          }
+          description={
+            access.kind === 'TEAM' && !access.isLeader && isNormalWindowOpen
+              ? 'Only the team leader can create the initial submission draft. Once created, accepted team members can view it and attach media.'
+              : 'No submission draft was created while the submission window was open.'
+          }
           action={
             <Button variant="outline" asChild>
               <Link href={detailHref}>Return to competition details</Link>
@@ -1128,7 +1268,9 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
                   ? 'This submission is permanently locked for judging.'
                   : submission.status === 'DISQUALIFIED'
                     ? 'This submission has been disqualified and is read-only.'
-                    : 'The submission editing window is closed; this draft can no longer be edited or finalized.'}
+                    : !access.canManageTextAndSubmit && isDraftWindowOpen
+                      ? 'Only the team leader can edit draft text, detach media, or finalize the submission. Accepted team members can attach their own media while the draft is open.'
+                      : 'The submission editing window is closed; this draft can no longer be edited or finalized.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -1229,7 +1371,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
               </div>
             ) : null}
 
-            {canEditOrSubmitDraft ? (
+            {canAttachMedia ? (
               <div className="space-y-3 rounded-md border border-border bg-muted/20 p-4">
                 {storageDisabled ? (
                   <p className="text-xs text-muted-foreground">
@@ -1361,7 +1503,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
                         <Badge variant="outline">{item.category}</Badge>
                         <span className="text-xs text-muted-foreground">#{item.sortOrder + 1}</span>
                       </div>
-                      {canEditOrSubmitDraft ? (
+                      {canDetachMedia ? (
                         <Button
                           type="button"
                           variant="outline"

@@ -299,7 +299,7 @@ describe('Individual Submission Workspace (/competitions/[slug]/submission)', ()
       </AuthProvider>,
     );
 
-    expect(await screen.findByText('Individual submission unavailable')).toBeInTheDocument();
+    expect(await screen.findByText('Registered team required')).toBeInTheDocument();
     expect(teamFetch.mock.calls.some(([u]) => String(u).endsWith('/submission'))).toBe(false);
   });
 
@@ -1450,5 +1450,627 @@ describe('Individual Submission Workspace (/competitions/[slug]/submission)', ()
     expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Finalize Submission' })).toBeEnabled();
     expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('allows a REGISTERED team leader in TEAM mode to create, edit, detach media, and finalize', async () => {
+    const user = userEvent.setup();
+    let currentSubmission: Record<string, unknown> | null = null;
+    let createCalls = 0;
+    let updateCalls = 0;
+    let detachCalls = 0;
+    let submitCalls = 0;
+
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                participationMode: 'TEAM',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_leader',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-02T00:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Alpha Ensemble',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_1',
+                      slug: 'winter-open',
+                      title: 'Winter Open',
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () => {
+        if (!currentSubmission) {
+          return new Response(JSON.stringify({ message: 'Not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({ success: true, data: { submission: currentSubmission } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onCreateDraft: () => {
+        createCalls += 1;
+        currentSubmission = makeSubmission({
+          title: 'Team Entry',
+          summary: 'Team summary',
+          media: [
+            {
+              id: 'sm_team_1',
+              mediaAssetId: 'asset_team_1',
+              category: 'PORTFOLIO_PHOTO',
+              resourceType: 'IMAGE',
+              secureUrl: 'https://cdn.example.com/team.jpg',
+              thumbnailUrl: 'https://cdn.example.com/team-thumb.jpg',
+              caption: 'Team photo',
+              sortOrder: 0,
+              createdAt: '2026-12-03T00:00:00.000Z',
+            },
+          ],
+        });
+        return new Response(
+          JSON.stringify({ success: true, data: { submission: currentSubmission } }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onUpdateDraft: () => {
+        updateCalls += 1;
+        currentSubmission = makeSubmission({
+          ...(currentSubmission ?? {}),
+          title: 'Team Entry Updated',
+          summary: 'Team summary',
+        });
+        return new Response(
+          JSON.stringify({ success: true, data: { submission: currentSubmission } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onDetachMedia: () => {
+        detachCalls += 1;
+        currentSubmission = makeSubmission({
+          ...(currentSubmission ?? {}),
+          media: [],
+        });
+        return new Response(
+          JSON.stringify({ success: true, data: { submission: currentSubmission } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onSubmit: () => {
+        submitCalls += 1;
+        currentSubmission = makeSubmission({
+          ...(currentSubmission ?? {}),
+          status: 'SUBMITTED',
+          currentVersion: 1,
+          submittedAt: '2026-12-04T00:00:00.000Z',
+        });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { submission: currentSubmission, version: { id: 'ver_1', versionNumber: 1 } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('TEAM · LEADER')).toBeInTheDocument();
+    expect(screen.getByText(/Team: Alpha Ensemble/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Title/), 'Team Entry');
+    await user.type(screen.getByLabelText(/Summary/), 'Team summary');
+    await user.click(screen.getByRole('button', { name: 'Create Draft' }));
+
+    expect(await screen.findByText('Submission draft created.')).toBeInTheDocument();
+    expect(createCalls).toBe(1);
+
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(
+      await screen.findByText('Media attachment removed from submission.'),
+    ).toBeInTheDocument();
+    expect(detachCalls).toBe(1);
+
+    const titleInput = screen.getByLabelText(/Title/);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Team Entry Updated');
+    await user.click(screen.getByRole('button', { name: 'Save Draft' }));
+    expect(await screen.findByText('Submission draft saved.')).toBeInTheDocument();
+    expect(updateCalls).toBe(1);
+
+    await user.click(screen.getByRole('button', { name: 'Finalize Submission' }));
+    await user.click(await screen.findByRole('button', { name: 'Confirm & Finalize' }));
+    expect(await screen.findByText(/Submission finalized as version 1/)).toBeInTheDocument();
+    expect(submitCalls).toBe(1);
+  });
+
+  it('allows an accepted non-leader team member to view draft and attach media without leader controls', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(mediaUpload, 'fetchMediaCapabilities').mockResolvedValue(makeMediaCapabilities());
+    vi.spyOn(mediaUpload, 'uploadSignedMediaAsset').mockResolvedValue({
+      id: 'asset_member_1',
+      resourceType: 'IMAGE',
+      category: 'PORTFOLIO_PHOTO',
+      provider: 'cloudinary',
+      providerAssetId: 'pub_member_1',
+      secureUrl: 'https://cdn.example.com/member.jpg',
+      thumbnailUrl: 'https://cdn.example.com/member-thumb.jpg',
+      mimeType: 'image/jpeg',
+      format: 'jpg',
+      sizeBytes: 1024,
+      width: 800,
+      height: 600,
+      durationSec: null,
+      status: 'READY',
+      variants: null,
+      createdAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    let currentMedia = [
+      {
+        id: 'sm_existing_1',
+        mediaAssetId: 'asset_existing_1',
+        category: 'PORTFOLIO_PHOTO',
+        resourceType: 'IMAGE',
+        secureUrl: 'https://cdn.example.com/existing.jpg',
+        thumbnailUrl: 'https://cdn.example.com/existing-thumb.jpg',
+        caption: 'Leader photo',
+        sortOrder: 0,
+        createdAt: '2026-12-03T00:00:00.000Z',
+      },
+    ];
+    let attachCalls = 0;
+
+    mockWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_member' }),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                participationMode: 'TEAM',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-02T00:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Alpha Ensemble',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_1',
+                      slug: 'winter-open',
+                      title: 'Winter Open',
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              submission: makeSubmission({
+                title: 'Leader Draft Title',
+                media: currentMedia,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onAttachMedia: () => {
+        attachCalls += 1;
+        currentMedia = [
+          ...currentMedia,
+          {
+            id: 'sm_member_1',
+            mediaAssetId: 'asset_member_1',
+            category: 'PORTFOLIO_PHOTO',
+            resourceType: 'IMAGE',
+            secureUrl: 'https://cdn.example.com/member.jpg',
+            thumbnailUrl: 'https://cdn.example.com/member-thumb.jpg',
+            caption: 'Member upload',
+            sortOrder: 1,
+            createdAt: '2026-12-03T01:00:00.000Z',
+          },
+        ];
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              submission: makeSubmission({
+                title: 'Leader Draft Title',
+                media: currentMedia,
+              }),
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('TEAM · MEMBER')).toBeInTheDocument();
+    expect(screen.getByText('Read-Only Submission')).toBeInTheDocument();
+    expect(screen.getByText('Leader Draft Title')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save Draft' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create Draft' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Finalize Submission' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+
+    const fileInput = screen.getByLabelText('Upload media file');
+    await user.upload(fileInput, new File(['img'], 'member.jpg', { type: 'image/jpeg' }));
+
+    expect(await screen.findByText('Media attached to submission draft.')).toBeInTheDocument();
+    expect(attachCalls).toBe(1);
+    expect(screen.getByText('2 of 10 attachments.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+  });
+
+  it('supports BOTH mode for registered teams and blocks FORMING teams without fetching /submission', async () => {
+    const formingFetch = mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                participationMode: 'BOTH',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_forming',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-02T00:00:00.000Z',
+                  team: {
+                    id: 'team_forming',
+                    name: 'Forming Squad',
+                    status: 'FORMING',
+                    competition: {
+                      id: 'comp_1',
+                      slug: 'winter-open',
+                      title: 'Winter Open',
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    const { unmount } = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('Registered team required')).toBeInTheDocument();
+    expect(formingFetch.mock.calls.some(([u]) => String(u).endsWith('/submission'))).toBe(false);
+    unmount();
+    vi.restoreAllMocks();
+
+    const overlappingWithdrawnFetch = mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                participationMode: 'BOTH',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [
+                {
+                  id: 'tm_withdrawn',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-02T00:00:00.000Z',
+                  team: {
+                    id: 'team_withdrawn',
+                    name: 'Withdrawn Squad',
+                    status: 'WITHDRAWN',
+                    competition: {
+                      id: 'comp_1',
+                      slug: 'winter-open',
+                      title: 'Winter Open',
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    const withdrawnRender = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('Registered team required')).toBeInTheDocument();
+    expect(
+      overlappingWithdrawnFetch.mock.calls.some(([u]) => String(u).endsWith('/submission')),
+    ).toBe(false);
+    withdrawnRender.unmount();
+    vi.restoreAllMocks();
+
+    // Overlapping INDIVIDUAL REGISTERED + ACCEPTED REGISTERED team (MEMBER) resolves to TEAM
+    mockWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_member' }),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                participationMode: 'BOTH',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [
+                {
+                  id: 'tm_both_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-02T00:00:00.000Z',
+                  team: {
+                    id: 'team_both',
+                    name: 'Both Mode Squad',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_1',
+                      slug: 'winter-open',
+                      title: 'Winter Open',
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { submission: makeSubmission({ title: 'Team Precedence Draft' }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    const memberRender = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('TEAM · MEMBER')).toBeInTheDocument();
+    expect(screen.getByText('Team Precedence Draft')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save Draft' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Finalize Submission' })).not.toBeInTheDocument();
+    memberRender.unmount();
+    vi.restoreAllMocks();
+
+    // Non-ACCEPTED (INVITED) team + REGISTERED individual resolves to INDIVIDUAL
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                participationMode: 'BOTH',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [
+                {
+                  id: 'tm_invited',
+                  role: 'MEMBER',
+                  status: 'INVITED',
+                  respondedAt: null,
+                  team: {
+                    id: 'team_other',
+                    name: 'Other Squad',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_1',
+                      slug: 'winter-open',
+                      title: 'Winter Open',
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(JSON.stringify({ message: 'Not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    const invitedRender = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Create Draft' })).toBeInTheDocument();
+    expect(screen.queryByText(/TEAM ·/)).not.toBeInTheDocument();
+    invitedRender.unmount();
+    vi.restoreAllMocks();
+
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                participationMode: 'BOTH',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [
+                {
+                  id: 'tm_both_leader',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-02T00:00:00.000Z',
+                  team: {
+                    id: 'team_both',
+                    name: 'Both Mode Squad',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_1',
+                      slug: 'winter-open',
+                      title: 'Winter Open',
+                    },
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(JSON.stringify({ message: 'Not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('TEAM · LEADER')).toBeInTheDocument();
+    expect(screen.getByText(/Team: Both Mode Squad/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create Draft' })).toBeInTheDocument();
   });
 });

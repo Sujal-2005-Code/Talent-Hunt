@@ -704,3 +704,313 @@ test('Team competition submission draft creation, retrieval, updates, media, and
     await cleanup();
   }
 });
+
+test('BOTH-mode submission resolution matches across reads and writes for overlapping team and individual records', async () => {
+  const { prisma, cleanup } = await createIsolatedDatabase();
+
+  try {
+    const eligibilityService = new CompetitionEligibilityService(prisma);
+    const mediaService = new MediaService(
+      prisma,
+      { get: () => undefined },
+      { deleteAsset: async () => undefined },
+    );
+    const service = new CompetitionsSubmissionsService(prisma, eligibilityService, mediaService);
+    const controller = new CompetitionsSubmissionsController(service);
+
+    const now = new Date();
+    const talentRole = await prisma.role.upsert({
+      where: { name: UserRole.TALENT },
+      update: {},
+      create: { name: UserRole.TALENT, description: 'Talent' },
+    });
+    const createBothTalent = async (id, username) => {
+      await prisma.user.create({
+        data: {
+          id,
+          email: `${username}@talenthunt.test`,
+          passwordHash: 'hash',
+          fullName: `User ${username}`,
+          role: UserRole.TALENT,
+          status: AccountStatus.ACTIVE,
+          emailVerified: true,
+          userRoles: { create: { roleId: talentRole.id } },
+          userProfile: {
+            create: {
+              username,
+              displayName: `Display ${username}`,
+              commonStatus: OnboardingProgressState.COMPLETED,
+            },
+          },
+          talentProfile: {
+            create: {
+              onboardingStatus: OnboardingProgressState.COMPLETED,
+            },
+          },
+        },
+      });
+      return {
+        id,
+        email: `${username}@talenthunt.test`,
+        fullName: `User ${username}`,
+        roles: [UserRole.TALENT],
+        permissions: ['competition:participate'],
+      };
+    };
+
+    const leaderSession = await createBothTalent('both_leader', 'bothleader');
+    const memberSession = await createBothTalent('both_member', 'bothmember');
+    const invitedSession = await createBothTalent('both_invited', 'bothinvited');
+    const leaderUser = { id: leaderSession.id };
+    const memberUser = { id: memberSession.id };
+    const invitedUser = { id: invitedSession.id };
+
+    const competition = await prisma.competition.create({
+      data: {
+        slug: 'both-resolution-open',
+        title: 'Both Resolution Open',
+        description: 'BOTH mode test',
+        rules: 'Rules',
+        status: CompetitionStatus.PUBLISHED,
+        participationMode: CompetitionParticipationMode.BOTH,
+        minTeamSize: 2,
+        maxTeamSize: 4,
+        createdById: leaderUser.id,
+        registrationStart: new Date(now.getTime() - 86_400_000),
+        registrationEnd: new Date(now.getTime() + 86_400_000),
+        competitionStart: new Date(now.getTime() - 3600_000),
+        submissionEnd: new Date(now.getTime() + 2 * 86_400_000),
+        judgingStart: new Date(now.getTime() + 3 * 86_400_000),
+        judgingEnd: new Date(now.getTime() + 4 * 86_400_000),
+        competitionEnd: new Date(now.getTime() + 5 * 86_400_000),
+        publishedAt: new Date(now.getTime() - 86_400_000),
+      },
+    });
+
+    const [leaderIndReg, invitedIndReg, registeredTeam, withdrawnTeam, formingTeam] =
+      await Promise.all([
+        prisma.competitionRegistration.create({
+          data: {
+            competitionId: competition.id,
+            registrationType: CompetitionRegistrationType.INDIVIDUAL,
+            userId: leaderUser.id,
+            status: CompetitionRegistrationStatus.REGISTERED,
+            registeredAt: now,
+          },
+        }),
+        prisma.competitionRegistration.create({
+          data: {
+            competitionId: competition.id,
+            registrationType: CompetitionRegistrationType.INDIVIDUAL,
+            userId: invitedUser.id,
+            status: CompetitionRegistrationStatus.REGISTERED,
+            registeredAt: now,
+          },
+        }),
+        prisma.competitionTeam.create({
+          data: {
+            competitionId: competition.id,
+            name: 'Both Registered Team',
+            normalizedName: 'both registered team',
+            leaderId: leaderUser.id,
+            status: CompetitionTeamStatus.REGISTERED,
+            registeredAt: now,
+          },
+        }),
+        prisma.competitionTeam.create({
+          data: {
+            competitionId: competition.id,
+            name: 'Both Withdrawn Team',
+            normalizedName: 'both withdrawn team',
+            leaderId: leaderUser.id,
+            status: CompetitionTeamStatus.WITHDRAWN,
+            withdrawnAt: now,
+          },
+        }),
+        prisma.competitionTeam.create({
+          data: {
+            competitionId: competition.id,
+            name: 'Both Forming Team',
+            normalizedName: 'both forming team',
+            leaderId: leaderUser.id,
+            status: CompetitionTeamStatus.FORMING,
+          },
+        }),
+      ]);
+
+    const regTeamReg = await prisma.competitionRegistration.create({
+      data: {
+        competitionId: competition.id,
+        registrationType: CompetitionRegistrationType.TEAM,
+        teamId: registeredTeam.id,
+        status: CompetitionRegistrationStatus.REGISTERED,
+        registeredAt: now,
+      },
+    });
+    await prisma.competitionRegistration.create({
+      data: {
+        competitionId: competition.id,
+        registrationType: CompetitionRegistrationType.TEAM,
+        teamId: withdrawnTeam.id,
+        status: CompetitionRegistrationStatus.WITHDRAWN,
+        withdrawnAt: now,
+      },
+    });
+
+    await prisma.competitionTeamMember.createMany({
+      data: [
+        {
+          teamId: registeredTeam.id,
+          competitionId: competition.id,
+          userId: leaderUser.id,
+          role: CompetitionTeamMemberRole.LEADER,
+          status: CompetitionTeamMemberStatus.ACCEPTED,
+          invitedAt: now,
+          respondedAt: now,
+        },
+        {
+          teamId: registeredTeam.id,
+          competitionId: competition.id,
+          userId: memberUser.id,
+          role: CompetitionTeamMemberRole.MEMBER,
+          status: CompetitionTeamMemberStatus.ACCEPTED,
+          invitedAt: now,
+          respondedAt: now,
+        },
+        {
+          teamId: registeredTeam.id,
+          competitionId: competition.id,
+          userId: invitedUser.id,
+          role: CompetitionTeamMemberRole.MEMBER,
+          status: CompetitionTeamMemberStatus.INVITED,
+          invitedAt: now,
+        },
+      ],
+    });
+
+    await prisma.mediaAsset.create({
+      data: {
+        id: 'both_member_asset',
+        owner: { connect: { id: memberUser.id } },
+        category: MediaCategory.PORTFOLIO_PHOTO,
+        resourceType: MediaResourceType.IMAGE,
+        provider: 'cloudinary',
+        providerAssetId: 'both_member_pub',
+        secureUrl: 'https://cdn.example.com/both-member.jpg',
+        thumbnailUrl: 'https://cdn.example.com/both-member-thumb.jpg',
+        mimeType: 'image/jpeg',
+        format: 'jpg',
+        sizeBytes: 1024,
+        status: MediaProcessingStatus.READY,
+      },
+    });
+
+    // 1. Overlapping INDIVIDUAL REGISTERED + ACCEPTED REGISTERED team resolves to TEAM
+    const createdTeam = await controller.createDraft(leaderSession, competition.slug, {
+      title: 'Team Precedence Draft',
+      summary: 'Created under team registration',
+    });
+    assert.equal(createdTeam.data.submission.registrationId, regTeamReg.id);
+
+    const readByLeader = await controller.getSubmission(leaderSession, competition.slug);
+    assert.equal(readByLeader.data.submission.registrationId, regTeamReg.id);
+
+    const readByMember = await controller.getSubmission(memberSession, competition.slug);
+    assert.equal(readByMember.data.submission.registrationId, regTeamReg.id);
+
+    // Member can attach own READY media, but cannot update, detach, or submit
+    const attached = await controller.attachSubmissionMedia(memberSession, competition.slug, {
+      items: [{ mediaAssetId: 'both_member_asset' }],
+    });
+    assert.equal(attached.data.submission.media.length, 1);
+    await assert.rejects(
+      () => controller.updateDraft(memberSession, competition.slug, { title: 'Member Edit' }),
+      ForbiddenException,
+    );
+    await assert.rejects(
+      () =>
+        controller.detachSubmissionMedia(
+          memberSession,
+          competition.slug,
+          attached.data.submission.media[0].id,
+        ),
+      ForbiddenException,
+    );
+    await assert.rejects(
+      () => controller.submitDraft(memberSession, competition.slug),
+      ForbiddenException,
+    );
+
+    // 2. Non-ACCEPTED (INVITED) team membership + INDIVIDUAL REGISTERED resolves to INDIVIDUAL
+    const createdInd = await controller.createDraft(invitedSession, competition.slug, {
+      title: 'Invited Individual Draft',
+      summary: 'Individual fallback',
+    });
+    assert.equal(createdInd.data.submission.registrationId, invitedIndReg.id);
+    const readInd = await controller.getSubmission(invitedSession, competition.slug);
+    assert.equal(readInd.data.submission.registrationId, invitedIndReg.id);
+
+    // 3. ACCEPTED WITHDRAWN team + INDIVIDUAL REGISTERED rejects both reads and writes consistently
+    await prisma.competitionTeamMember.updateMany({
+      where: { teamId: registeredTeam.id, userId: leaderUser.id },
+      data: { status: CompetitionTeamMemberStatus.LEFT, leftAt: now },
+    });
+    await prisma.competitionTeamMember.create({
+      data: {
+        teamId: withdrawnTeam.id,
+        competitionId: competition.id,
+        userId: leaderUser.id,
+        role: CompetitionTeamMemberRole.LEADER,
+        status: CompetitionTeamMemberStatus.ACCEPTED,
+        invitedAt: now,
+        respondedAt: now,
+      },
+    });
+
+    await assert.rejects(
+      () => controller.getSubmission(leaderSession, competition.slug),
+      ConflictException,
+    );
+    await assert.rejects(
+      () =>
+        controller.createDraft(leaderSession, competition.slug, {
+          title: 'Should Reject Withdrawn',
+          summary: 'No fallback to individual',
+        }),
+      ConflictException,
+    );
+
+    // 4. ACCEPTED FORMING team + INDIVIDUAL REGISTERED rejects both reads and writes consistently
+    await prisma.competitionTeamMember.updateMany({
+      where: { teamId: withdrawnTeam.id, userId: leaderUser.id },
+      data: { status: CompetitionTeamMemberStatus.LEFT, leftAt: now },
+    });
+    await prisma.competitionTeamMember.create({
+      data: {
+        teamId: formingTeam.id,
+        competitionId: competition.id,
+        userId: leaderUser.id,
+        role: CompetitionTeamMemberRole.LEADER,
+        status: CompetitionTeamMemberStatus.ACCEPTED,
+        invitedAt: now,
+        respondedAt: now,
+      },
+    });
+
+    await assert.rejects(
+      () => controller.getSubmission(leaderSession, competition.slug),
+      NotFoundException,
+    );
+    await assert.rejects(
+      () =>
+        controller.createDraft(leaderSession, competition.slug, {
+          title: 'Should Reject Forming',
+          summary: 'No fallback to individual',
+        }),
+      NotFoundException,
+    );
+    assert.ok(leaderIndReg.id);
+  } finally {
+    await cleanup();
+  }
+});

@@ -479,34 +479,64 @@ export class CompetitionsSubmissionsService {
         competitionId: competition.id,
         userId: authUser.id,
         status: CompetitionTeamMemberStatus.ACCEPTED,
-        team: {
-          status: CompetitionTeamStatus.REGISTERED,
-        },
       },
       select: {
         teamId: true,
+        team: {
+          select: {
+            status: true,
+          },
+        },
       },
     });
 
-    const registration = acceptedTeamMember
-      ? await this.prisma.competitionRegistration.findFirst({
-          where: {
-            competitionId: competition.id,
-            teamId: acceptedTeamMember.teamId,
-            registrationType: CompetitionRegistrationType.TEAM,
-            status: CompetitionRegistrationStatus.REGISTERED,
-          },
-          select: { id: true },
-        })
-      : await this.prisma.competitionRegistration.findFirst({
-          where: {
-            competitionId: competition.id,
-            userId: authUser.id,
-            registrationType: CompetitionRegistrationType.INDIVIDUAL,
-            status: CompetitionRegistrationStatus.REGISTERED,
-          },
-          select: { id: true },
-        });
+    let registration: { id: string } | null = null;
+    if (acceptedTeamMember) {
+      const teamRegs = await this.prisma.competitionRegistration.findMany({
+        where: {
+          competitionId: competition.id,
+          teamId: acceptedTeamMember.teamId,
+          registrationType: CompetitionRegistrationType.TEAM,
+        },
+        orderBy: [{ createdAt: 'desc' }],
+        select: { id: true, status: true },
+      });
+
+      const teamReg =
+        teamRegs.find((entry) => entry.status === CompetitionRegistrationStatus.REGISTERED) ??
+        teamRegs[0];
+
+      if (!teamReg) {
+        throw new NotFoundException('Active team registration not found.');
+      }
+
+      if (teamReg.status === CompetitionRegistrationStatus.DISQUALIFIED) {
+        throw new ForbiddenException(
+          'Your team has been disqualified from this competition and cannot manage submissions.',
+        );
+      }
+
+      if (
+        acceptedTeamMember.team.status !== CompetitionTeamStatus.REGISTERED ||
+        teamReg.status !== CompetitionRegistrationStatus.REGISTERED
+      ) {
+        throw new ConflictException(
+          'Only an active REGISTERED team participation can manage submission drafts.',
+        );
+      }
+
+      registration = { id: teamReg.id };
+    } else {
+      registration = await this.prisma.competitionRegistration.findFirst({
+        where: {
+          competitionId: competition.id,
+          userId: authUser.id,
+          registrationType: CompetitionRegistrationType.INDIVIDUAL,
+          status: CompetitionRegistrationStatus.REGISTERED,
+        },
+        select: { id: true },
+      });
+    }
 
     if (!registration) {
       throw new NotFoundException('Submission not found.');

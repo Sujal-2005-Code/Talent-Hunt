@@ -950,6 +950,15 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
                 {acceptedMembers.length} accepted, {pendingInvites.length} pending)
               </CardDescription>
             </CardHeader>
+            {teamDetail.team.status === 'REGISTERED' && competition.status === 'PUBLISHED' ? (
+              <CardContent>
+                <Button variant="outline" size="sm" asChild>
+                  <Link href={`/competitions/${encodeURIComponent(slug)}/submission`}>
+                    Manage Team Submission
+                  </Link>
+                </Button>
+              </CardContent>
+            ) : null}
           </Card>
 
           {isLeader ? (
