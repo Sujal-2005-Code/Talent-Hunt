@@ -2741,4 +2741,110 @@ describe('Team Creation & Roster Workspace (/competitions/[slug]/team)', () => {
     );
     expect(screen.queryByRole('button', { name: 'Remove Member' })).not.toBeInTheDocument();
   });
+
+  it('shows View Submission link on REGISTERED teams when competition is COMPLETED', async () => {
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_member' }),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { competition: makeCompetition({ status: 'COMPLETED', phase: 'COMPLETED' }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:06:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Completed Squad',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Completed Squad',
+                leaderId: 'leader_1',
+                status: 'REGISTERED',
+                registeredAt: '2026-12-25T11:00:00.000Z',
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: [
+                {
+                  id: 'tm_leader',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'leader_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:00:00.000Z',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                },
+                {
+                  id: 'tm_member',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: '2026-12-25T10:06:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                },
+              ],
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    const viewLink = await screen.findByRole('link', { name: 'View Submission' });
+    expect(viewLink).toHaveAttribute('href', '/competitions/winter-team-open/submission');
+  });
 });

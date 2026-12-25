@@ -2073,4 +2073,101 @@ describe('Individual Submission Workspace (/competitions/[slug]/submission)', ()
     expect(screen.getByText(/Team: Both Mode Squad/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create Draft' })).toBeInTheDocument();
   });
+
+  it('renders existing submissions read-only on COMPLETED competitions and shows empty state without Create Draft when missing', async () => {
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({ status: 'COMPLETED', phase: 'COMPLETED' }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              submission: makeSubmission({
+                status: 'LOCKED',
+                title: 'Completed Locked Entry',
+                media: [makeMediaItem()],
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    const lockedRender = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('Read-Only Submission')).toBeInTheDocument();
+    expect(screen.getByText('Completed Locked Entry')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create Draft' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save Draft' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Finalize Submission' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Upload media file')).not.toBeInTheDocument();
+    lockedRender.unmount();
+    vi.restoreAllMocks();
+
+    // Missing submission on COMPLETED competition -> empty state, no Create Draft
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({ status: 'COMPLETED', phase: 'COMPLETED' }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(JSON.stringify({ message: 'Not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('No submission recorded')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create Draft' })).not.toBeInTheDocument();
+  });
 });

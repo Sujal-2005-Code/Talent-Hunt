@@ -184,7 +184,7 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
         return;
       }
 
-      if (competition.status !== 'PUBLISHED') {
+      if (competition.status !== 'PUBLISHED' && competition.status !== 'COMPLETED') {
         setLoadState({
           status: 'ineligible',
           title: 'Team workspace unavailable',
@@ -208,6 +208,15 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
           setLoadState({ status: 'error', message: getErrorMessage(error) });
           return;
         }
+      }
+
+      if (competition.status !== 'PUBLISHED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Team workspace unavailable',
+          message: `Team participation can only be managed while the competition is PUBLISHED (current status: ${competition.status}).`,
+        });
+        return;
       }
 
       const indivReg = selectCompetitionIndividualRegistration(
@@ -285,7 +294,7 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
         return;
       }
 
-      if (competition.status !== 'PUBLISHED') {
+      if (competition.status !== 'PUBLISHED' && competition.status !== 'COMPLETED') {
         setLoadState({
           status: 'ineligible',
           title: 'Team workspace unavailable',
@@ -312,6 +321,15 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
           }
           return;
         }
+      }
+
+      if (competition.status !== 'PUBLISHED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Team workspace unavailable',
+          message: `Team participation can only be managed while the competition is PUBLISHED (current status: ${competition.status}).`,
+        });
+        return;
       }
 
       const indivReg = selectCompetitionIndividualRegistration(
@@ -769,6 +787,7 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
   const regStartMs = new Date(competition.registrationStart).getTime();
   const regEndMs = new Date(competition.registrationEnd).getTime();
   const isRegistrationOpen =
+    competition.status === 'PUBLISHED' &&
     !Number.isNaN(regStartMs) &&
     !Number.isNaN(regEndMs) &&
     evaluatedAtMs >= regStartMs &&
@@ -820,6 +839,7 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
     isLeader && teamDetail?.team.status === 'FORMING' && registerUnavailableReason === null;
   const canWithdrawTeam =
     isLeader &&
+    competition.status === 'PUBLISHED' &&
     teamDetail?.team.status === 'REGISTERED' &&
     !Number.isNaN(regEndMs) &&
     evaluatedAtMs < regEndMs;
@@ -950,11 +970,14 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
                 {acceptedMembers.length} accepted, {pendingInvites.length} pending)
               </CardDescription>
             </CardHeader>
-            {teamDetail.team.status === 'REGISTERED' && competition.status === 'PUBLISHED' ? (
+            {teamDetail.team.status === 'REGISTERED' &&
+            (competition.status === 'PUBLISHED' || competition.status === 'COMPLETED') ? (
               <CardContent>
                 <Button variant="outline" size="sm" asChild>
                   <Link href={`/competitions/${encodeURIComponent(slug)}/submission`}>
-                    Manage Team Submission
+                    {competition.status === 'COMPLETED'
+                      ? 'View Submission'
+                      : 'Manage Team Submission'}
                   </Link>
                 </Button>
               </CardContent>

@@ -631,4 +631,64 @@ describe('Public Competition Detail & Registration (/competitions/[slug])', () =
     const teamLink = await screen.findByRole('link', { name: 'Manage Team' });
     expect(teamLink).toHaveAttribute('href', '/competitions/team-open/team');
   });
+
+  it('shows View Submission link on COMPLETED competitions for REGISTERED participants', async () => {
+    mockCompetitionDetailFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetitionDetails({
+                status: 'COMPLETED',
+                phase: 'COMPLETED',
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [
+                {
+                  id: 'reg_1',
+                  registrationType: 'INDIVIDUAL',
+                  status: 'REGISTERED',
+                  registeredAt: '2026-12-02T00:00:00.000Z',
+                  withdrawnAt: null,
+                  withdrawalReason: null,
+                  competition: {
+                    id: 'comp_1',
+                    slug: 'winter-open',
+                    title: 'Winter Open',
+                    participationMode: 'INDIVIDUAL',
+                    status: 'COMPLETED',
+                    phase: 'COMPLETED',
+                    registrationStart: '2026-12-01T00:00:00.000Z',
+                    registrationEnd: '2026-12-10T00:00:00.000Z',
+                    competitionStart: '2026-12-02T00:00:00.000Z',
+                    competitionEnd: '2026-12-20T00:00:00.000Z',
+                  },
+                },
+              ],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <PublicCompetitionDetailView slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const viewLink = await screen.findByRole('link', { name: 'View Submission' });
+    expect(viewLink).toHaveAttribute('href', '/competitions/winter-open/submission');
+  });
 });

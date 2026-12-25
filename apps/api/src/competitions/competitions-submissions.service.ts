@@ -470,7 +470,11 @@ export class CompetitionsSubmissionsService {
       select: { id: true, status: true },
     });
 
-    if (!competition || competition.status !== CompetitionStatus.PUBLISHED) {
+    if (
+      !competition ||
+      (competition.status !== CompetitionStatus.PUBLISHED &&
+        competition.status !== CompetitionStatus.COMPLETED)
+    ) {
       throw new NotFoundException('Competition not found.');
     }
 

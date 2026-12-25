@@ -484,13 +484,16 @@ export function PublicCompetitionDetailView({ slug }: PublicCompetitionDetailVie
                             </p>
                           ) : null}
                           {currentRegistration.status === 'REGISTERED' &&
-                          competition.status === 'PUBLISHED' ? (
+                          (competition.status === 'PUBLISHED' ||
+                            competition.status === 'COMPLETED') ? (
                             <div className="pt-2">
                               <Button variant="outline" size="sm" asChild>
                                 <Link
                                   href={`/competitions/${encodeURIComponent(competition.slug)}/submission`}
                                 >
-                                  Manage Submission
+                                  {competition.status === 'COMPLETED'
+                                    ? 'View Submission'
+                                    : 'Manage Submission'}
                                 </Link>
                               </Button>
                             </div>

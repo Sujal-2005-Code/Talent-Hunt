@@ -1014,3 +1014,273 @@ test('BOTH-mode submission resolution matches across reads and writes for overla
     await cleanup();
   }
 });
+
+test('COMPLETED competitions allow read-only GET /submission for eligible participants while rejecting unauthorized reads and all mutations', async () => {
+  const { prisma, cleanup } = await createIsolatedDatabase();
+
+  try {
+    const eligibilityService = new CompetitionEligibilityService(prisma);
+    const mediaService = new MediaService(
+      prisma,
+      { get: () => undefined },
+      { deleteAsset: async () => undefined },
+    );
+    const service = new CompetitionsSubmissionsService(prisma, eligibilityService, mediaService);
+    const controller = new CompetitionsSubmissionsController(service);
+
+    const now = new Date();
+    const talentRole = await prisma.role.upsert({
+      where: { name: UserRole.TALENT },
+      update: {},
+      create: { name: UserRole.TALENT, description: 'Talent' },
+    });
+
+    const createTalent = async (id, username) => {
+      await prisma.user.create({
+        data: {
+          id,
+          email: `${username}@talenthunt.test`,
+          passwordHash: 'hash',
+          fullName: `User ${username}`,
+          role: UserRole.TALENT,
+          status: AccountStatus.ACTIVE,
+          emailVerified: true,
+          userRoles: { create: { roleId: talentRole.id } },
+          userProfile: {
+            create: {
+              username,
+              displayName: `Display ${username}`,
+              commonStatus: OnboardingProgressState.COMPLETED,
+            },
+          },
+          talentProfile: { create: { onboardingStatus: OnboardingProgressState.COMPLETED } },
+        },
+      });
+      return {
+        id,
+        email: `${username}@talenthunt.test`,
+        fullName: `User ${username}`,
+        roles: [UserRole.TALENT],
+        permissions: ['competition:participate'],
+      };
+    };
+
+    const indSession = await createTalent('comp_ind_1', 'compind1');
+    const leaderSession = await createTalent('comp_lead_1', 'complead1');
+    const memberSession = await createTalent('comp_mem_1', 'compmem1');
+    const outsiderSession = await createTalent('comp_out_1', 'compout1');
+
+    const comp = await prisma.competition.create({
+      data: {
+        slug: 'completed-read-only-open',
+        title: 'Completed Read Only Open',
+        description: 'Completed competition',
+        rules: 'Rules',
+        status: CompetitionStatus.COMPLETED,
+        participationMode: CompetitionParticipationMode.BOTH,
+        minTeamSize: 2,
+        maxTeamSize: 4,
+        createdById: indSession.id,
+        registrationStart: new Date(now.getTime() - 10 * 86_400_000),
+        registrationEnd: new Date(now.getTime() - 8 * 86_400_000),
+        competitionStart: new Date(now.getTime() - 7 * 86_400_000),
+        submissionEnd: new Date(now.getTime() - 5 * 86_400_000),
+        judgingStart: new Date(now.getTime() - 4 * 86_400_000),
+        judgingEnd: new Date(now.getTime() - 2 * 86_400_000),
+        competitionEnd: new Date(now.getTime() - 1 * 86_400_000),
+        publishedAt: new Date(now.getTime() - 10 * 86_400_000),
+      },
+    });
+
+    const indReg = await prisma.competitionRegistration.create({
+      data: {
+        competitionId: comp.id,
+        registrationType: CompetitionRegistrationType.INDIVIDUAL,
+        userId: indSession.id,
+        status: CompetitionRegistrationStatus.REGISTERED,
+        registeredAt: new Date(now.getTime() - 9 * 86_400_000),
+      },
+    });
+
+    const team = await prisma.competitionTeam.create({
+      data: {
+        competitionId: comp.id,
+        name: 'Completed Squad',
+        normalizedName: 'completed squad',
+        leaderId: leaderSession.id,
+        status: CompetitionTeamStatus.REGISTERED,
+        registeredAt: new Date(now.getTime() - 9 * 86_400_000),
+      },
+    });
+
+    const teamReg = await prisma.competitionRegistration.create({
+      data: {
+        competitionId: comp.id,
+        registrationType: CompetitionRegistrationType.TEAM,
+        teamId: team.id,
+        status: CompetitionRegistrationStatus.REGISTERED,
+        registeredAt: new Date(now.getTime() - 9 * 86_400_000),
+      },
+    });
+
+    await prisma.competitionTeamMember.createMany({
+      data: [
+        {
+          teamId: team.id,
+          competitionId: comp.id,
+          userId: leaderSession.id,
+          role: CompetitionTeamMemberRole.LEADER,
+          status: CompetitionTeamMemberStatus.ACCEPTED,
+          invitedAt: now,
+          respondedAt: now,
+        },
+        {
+          teamId: team.id,
+          competitionId: comp.id,
+          userId: memberSession.id,
+          role: CompetitionTeamMemberRole.MEMBER,
+          status: CompetitionTeamMemberStatus.ACCEPTED,
+          invitedAt: now,
+          respondedAt: now,
+        },
+      ],
+    });
+
+    const indSub = await prisma.competitionSubmission.create({
+      data: {
+        competitionId: comp.id,
+        registrationId: indReg.id,
+        createdById: indSession.id,
+        submittedById: indSession.id,
+        status: CompetitionSubmissionStatus.SUBMITTED,
+        title: 'Individual Final Entry',
+        summary: 'Individual summary',
+        currentVersion: 1,
+        submittedAt: new Date(now.getTime() - 6 * 86_400_000),
+      },
+    });
+    const indVersion = await prisma.competitionSubmissionVersion.create({
+      data: {
+        submissionId: indSub.id,
+        versionNumber: 1,
+        title: indSub.title,
+        summary: indSub.summary,
+        description: indSub.description,
+        externalLinksJson: indSub.externalLinks,
+        mediaSnapshotJson: [],
+        submittedByUserId: indSession.id,
+        submittedAt: indSub.submittedAt,
+      },
+    });
+    await prisma.competitionSubmission.update({
+      where: { id: indSub.id },
+      data: {
+        status: CompetitionSubmissionStatus.LOCKED,
+        lockedAt: new Date(now.getTime() - 5 * 86_400_000),
+        lockedVersionId: indVersion.id,
+      },
+    });
+
+    const teamSub = await prisma.competitionSubmission.create({
+      data: {
+        competitionId: comp.id,
+        registrationId: teamReg.id,
+        createdById: leaderSession.id,
+        submittedById: leaderSession.id,
+        status: CompetitionSubmissionStatus.SUBMITTED,
+        title: 'Team Final Entry',
+        summary: 'Team summary',
+        currentVersion: 1,
+        submittedAt: new Date(now.getTime() - 6 * 86_400_000),
+      },
+    });
+    const teamVersion = await prisma.competitionSubmissionVersion.create({
+      data: {
+        submissionId: teamSub.id,
+        versionNumber: 1,
+        title: teamSub.title,
+        summary: teamSub.summary,
+        description: teamSub.description,
+        externalLinksJson: teamSub.externalLinks,
+        mediaSnapshotJson: [],
+        submittedByUserId: leaderSession.id,
+        submittedAt: teamSub.submittedAt,
+      },
+    });
+    await prisma.competitionSubmission.update({
+      where: { id: teamSub.id },
+      data: {
+        status: CompetitionSubmissionStatus.LOCKED,
+        lockedAt: new Date(now.getTime() - 5 * 86_400_000),
+        lockedVersionId: teamVersion.id,
+      },
+    });
+
+    await prisma.mediaAsset.create({
+      data: {
+        id: 'comp_done_asset',
+        owner: { connect: { id: leaderSession.id } },
+        category: MediaCategory.PORTFOLIO_PHOTO,
+        resourceType: MediaResourceType.IMAGE,
+        provider: 'cloudinary',
+        providerAssetId: 'comp_done_pub',
+        secureUrl: 'https://cdn.example.com/done.jpg',
+        thumbnailUrl: 'https://cdn.example.com/done-thumb.jpg',
+        mimeType: 'image/jpeg',
+        format: 'jpg',
+        sizeBytes: 1024,
+        status: MediaProcessingStatus.READY,
+      },
+    });
+
+    const subMedia = await prisma.competitionSubmissionMedia.create({
+      data: {
+        submissionId: teamSub.id,
+        mediaAssetId: 'comp_done_asset',
+        sortOrder: 0,
+      },
+    });
+
+    const indRead = await controller.getSubmission(indSession, comp.slug);
+    assert.equal(indRead.data.submission.title, 'Individual Final Entry');
+
+    const leaderRead = await controller.getSubmission(leaderSession, comp.slug);
+    assert.equal(leaderRead.data.submission.title, 'Team Final Entry');
+    assert.equal(leaderRead.data.submission.media.length, 1);
+
+    const memberRead = await controller.getSubmission(memberSession, comp.slug);
+    assert.equal(memberRead.data.submission.title, 'Team Final Entry');
+
+    await assert.rejects(
+      () => controller.getSubmission(outsiderSession, comp.slug),
+      NotFoundException,
+    );
+
+    await assert.rejects(
+      () =>
+        controller.createDraft(outsiderSession, comp.slug, {
+          title: 'Blocked Create',
+          summary: 'Blocked',
+        }),
+      NotFoundException,
+    );
+    await assert.rejects(
+      () => controller.updateDraft(leaderSession, comp.slug, { title: 'Blocked Update' }),
+      NotFoundException,
+    );
+    await assert.rejects(
+      () =>
+        controller.attachSubmissionMedia(memberSession, comp.slug, {
+          items: [{ mediaAssetId: 'comp_done_asset' }],
+        }),
+      NotFoundException,
+    );
+    await assert.rejects(
+      () => controller.detachSubmissionMedia(leaderSession, comp.slug, subMedia.id),
+      NotFoundException,
+    );
+    await assert.rejects(() => controller.submitDraft(leaderSession, comp.slug), NotFoundException);
+  } finally {
+    await cleanup();
+  }
+});

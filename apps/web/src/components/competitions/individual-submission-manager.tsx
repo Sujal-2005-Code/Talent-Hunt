@@ -205,13 +205,15 @@ function resolveSubmissionAccess(
   competition: PublicCompetitionDetails,
   registrations: MyRegistrationsResponse,
 ): SubmissionAccessResolution {
-  if (competition.status !== 'PUBLISHED') {
+  if (competition.status !== 'PUBLISHED' && competition.status !== 'COMPLETED') {
     return {
       eligible: false,
       title: 'Submission workspace unavailable',
-      message: `Submissions can only be accessed while the competition is PUBLISHED (current status: ${competition.status}).`,
+      message: `Submissions can only be accessed while the competition is PUBLISHED or COMPLETED (current status: ${competition.status}).`,
     };
   }
+
+  const isCompleted = competition.status === 'COMPLETED';
 
   const individualReg = selectCompetitionRegistration(
     registrations.individualRegistrations,
@@ -239,9 +241,9 @@ function resolveSubmissionAccess(
       access: {
         kind: 'INDIVIDUAL',
         registration: individualReg,
-        canManageTextAndSubmit: true,
-        canAttachMedia: true,
-        canDetachMedia: true,
+        canManageTextAndSubmit: !isCompleted,
+        canAttachMedia: !isCompleted,
+        canDetachMedia: !isCompleted,
       },
     };
   }
@@ -267,9 +269,9 @@ function resolveSubmissionAccess(
         kind: 'TEAM',
         teamMembership,
         isLeader,
-        canManageTextAndSubmit: isLeader,
-        canAttachMedia: true,
-        canDetachMedia: isLeader,
+        canManageTextAndSubmit: !isCompleted && isLeader,
+        canAttachMedia: !isCompleted,
+        canDetachMedia: !isCompleted && isLeader,
       },
     };
   }
@@ -292,9 +294,9 @@ function resolveSubmissionAccess(
           kind: 'TEAM',
           teamMembership,
           isLeader,
-          canManageTextAndSubmit: isLeader,
-          canAttachMedia: true,
-          canDetachMedia: isLeader,
+          canManageTextAndSubmit: !isCompleted && isLeader,
+          canAttachMedia: !isCompleted,
+          canDetachMedia: !isCompleted && isLeader,
         },
       };
     }
@@ -305,9 +307,9 @@ function resolveSubmissionAccess(
         access: {
           kind: 'INDIVIDUAL',
           registration: individualReg,
-          canManageTextAndSubmit: true,
-          canAttachMedia: true,
-          canDetachMedia: true,
+          canManageTextAndSubmit: !isCompleted,
+          canAttachMedia: !isCompleted,
+          canDetachMedia: !isCompleted,
         },
       };
     }
@@ -1043,12 +1045,18 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
     nowMs < reopenUntilMs &&
     nowMs < judgingStartMs;
 
+  const isCompetitionCompleted = competition.status === 'COMPLETED';
   const isDraftWindowOpen =
+    !isCompetitionCompleted &&
     submission !== null &&
     submission.status === 'DRAFT' &&
     (submission.reopenUntil !== null ? isReopenedWindowOpen : isNormalWindowOpen);
 
-  const canCreateDraft = access.canManageTextAndSubmit && submission === null && isNormalWindowOpen;
+  const canCreateDraft =
+    !isCompetitionCompleted &&
+    access.canManageTextAndSubmit &&
+    submission === null &&
+    isNormalWindowOpen;
   const canEditOrSubmitDraft = access.canManageTextAndSubmit && isDraftWindowOpen;
   const canAttachMedia = access.canAttachMedia && isDraftWindowOpen;
   const canDetachMedia = access.canDetachMedia && isDraftWindowOpen;
@@ -1134,14 +1142,18 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
         <EmptyState
           icon={<FileText className="h-5 w-5" />}
           title={
-            access.kind === 'TEAM' && !access.isLeader && isNormalWindowOpen
-              ? 'Team draft not created yet'
-              : 'Submission window closed'
+            isCompetitionCompleted
+              ? 'No submission recorded'
+              : access.kind === 'TEAM' && !access.isLeader && isNormalWindowOpen
+                ? 'Team draft not created yet'
+                : 'Submission window closed'
           }
           description={
-            access.kind === 'TEAM' && !access.isLeader && isNormalWindowOpen
-              ? 'Only the team leader can create the initial submission draft. Once created, accepted team members can view it and attach media.'
-              : 'No submission draft was created while the submission window was open.'
+            isCompetitionCompleted
+              ? 'This competition has completed and no submission was recorded for your participation.'
+              : access.kind === 'TEAM' && !access.isLeader && isNormalWindowOpen
+                ? 'Only the team leader can create the initial submission draft. Once created, accepted team members can view it and attach media.'
+                : 'No submission draft was created while the submission window was open.'
           }
           action={
             <Button variant="outline" asChild>
@@ -1268,9 +1280,11 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
                   ? 'This submission is permanently locked for judging.'
                   : submission.status === 'DISQUALIFIED'
                     ? 'This submission has been disqualified and is read-only.'
-                    : !access.canManageTextAndSubmit && isDraftWindowOpen
-                      ? 'Only the team leader can edit draft text, detach media, or finalize the submission. Accepted team members can attach their own media while the draft is open.'
-                      : 'The submission editing window is closed; this draft can no longer be edited or finalized.'}
+                    : isCompetitionCompleted
+                      ? 'This competition has completed; this draft is read-only and can no longer be edited or finalized.'
+                      : !access.canManageTextAndSubmit && isDraftWindowOpen
+                        ? 'Only the team leader can edit draft text, detach media, or finalize the submission. Accepted team members can attach their own media while the draft is open.'
+                        : 'The submission editing window is closed; this draft can no longer be edited or finalized.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
