@@ -41,6 +41,7 @@ import {
 } from './competitions-rubric.service';
 import {
   CompetitionsSubmissionsService,
+  type ListAdminCompetitionSubmissionsResponse,
   type LockCompetitionSubmissionsResponse,
   type SubmissionDraftResponse,
 } from './competitions-submissions.service';
@@ -54,6 +55,7 @@ import {
 import { CreateCompetitionDto } from './dto/create-competition.dto';
 import { CreateEvaluationCriterionDto } from './dto/create-evaluation-criterion.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
+import { ListAdminSubmissionsQueryDto } from './dto/list-admin-submissions-query.dto';
 import { PublishCompetitionResultsDto } from './dto/publish-competition-results.dto';
 import { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
 import { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
@@ -148,6 +150,21 @@ export class CompetitionsAdminController {
     @Body() dto: CancelCompetitionDto,
   ): Promise<ApiSuccessResponse<{ competition: AdminCompetitionResponse }>> {
     const data = await this.competitionsAdminService.cancelCompetition(user, id, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/submissions')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listCompetitionSubmissions(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Query() query: ListAdminSubmissionsQueryDto,
+  ): Promise<ApiSuccessResponse<ListAdminCompetitionSubmissionsResponse>> {
+    const data = await this.submissionsService.listCompetitionSubmissionsByAdmin(
+      user,
+      competitionId,
+      query,
+    );
     return createSuccessResponse(data);
   }
 

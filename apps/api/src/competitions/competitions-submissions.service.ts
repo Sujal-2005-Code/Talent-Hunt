@@ -25,6 +25,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CompetitionEligibilityService } from './competition-eligibility.service';
 import type { AttachSubmissionMediaDto } from './dto/attach-submission-media.dto';
 import type { CreateSubmissionDraftDto } from './dto/create-submission-draft.dto';
+import type { ListAdminSubmissionsQueryDto } from './dto/list-admin-submissions-query.dto';
 import type { ReopenSubmissionDto } from './dto/reopen-submission.dto';
 import type { UpdateSubmissionDraftDto } from './dto/update-submission-draft.dto';
 
@@ -60,6 +61,45 @@ export interface LockCompetitionSubmissionsResponse {
   unsubmittedDraftCount: number;
   excludedCount: number;
   lockedAt: string;
+}
+
+export interface AdminCompetitionSubmissionListItem {
+  id: string;
+  title: string;
+  status: CompetitionSubmissionStatus;
+  currentVersion: number;
+  submittedAt: string | null;
+  reopenUntil: string | null;
+  registration: {
+    id: string;
+    registrationType: CompetitionRegistrationType;
+    status: CompetitionRegistrationStatus;
+    participant: {
+      userId: string;
+      username: string | null;
+      displayName: string;
+    } | null;
+    team: {
+      id: string;
+      name: string;
+      status: CompetitionTeamStatus;
+    } | null;
+  };
+}
+
+export interface ListAdminCompetitionSubmissionsResponse {
+  competition: {
+    id: string;
+    status: CompetitionStatus;
+    judgingStart: string;
+  };
+  submissions: AdminCompetitionSubmissionListItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }
 
 export interface SubmissionVersionMediaSnapshotItem {
@@ -1092,6 +1132,138 @@ export class CompetitionsSubmissionsService {
       externalLinks,
       mediaSnapshot,
       submittedAt: version.submittedAt.toISOString(),
+    };
+  }
+
+  async listCompetitionSubmissionsByAdmin(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    query: ListAdminSubmissionsQueryDto,
+  ): Promise<ListAdminCompetitionSubmissionsResponse> {
+    const competitionId = rawCompetitionId.trim();
+    if (!ID_FORMAT_REGEX.test(competitionId)) {
+      throw new BadRequestException('Invalid competition identifier.');
+    }
+
+    const competition = await this.prisma.competition.findUnique({
+      where: { id: competitionId },
+      select: {
+        id: true,
+        status: true,
+        createdById: true,
+        judgingStart: true,
+      },
+    });
+
+    if (!competition) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    const hasManageAll = authUser.permissions.includes('competition:manage_all');
+    if (!hasManageAll && competition.createdById !== authUser.id) {
+      throw new ForbiddenException(
+        'You do not have permission to view submissions for this competition.',
+      );
+    }
+
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.CompetitionSubmissionWhereInput = {
+      competitionId: competition.id,
+      ...(query.status ? { status: query.status } : {}),
+    };
+
+    const [total, records] = await Promise.all([
+      this.prisma.competitionSubmission.count({ where }),
+      this.prisma.competitionSubmission.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          currentVersion: true,
+          submittedAt: true,
+          reopenUntil: true,
+          registration: {
+            select: {
+              id: true,
+              registrationType: true,
+              status: true,
+              user: {
+                select: {
+                  id: true,
+                  userProfile: {
+                    select: {
+                      username: true,
+                      displayName: true,
+                    },
+                  },
+                },
+              },
+              team: {
+                select: {
+                  id: true,
+                  name: true,
+                  status: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      competition: {
+        id: competition.id,
+        status: competition.status,
+        judgingStart: competition.judgingStart.toISOString(),
+      },
+      submissions: records.map((record) => ({
+        id: record.id,
+        title: record.title,
+        status: record.status,
+        currentVersion: record.currentVersion,
+        submittedAt: record.submittedAt ? record.submittedAt.toISOString() : null,
+        reopenUntil: record.reopenUntil ? record.reopenUntil.toISOString() : null,
+        registration: {
+          id: record.registration.id,
+          registrationType: record.registration.registrationType,
+          status: record.registration.status,
+          participant:
+            record.registration.registrationType === CompetitionRegistrationType.INDIVIDUAL &&
+            record.registration.user
+              ? {
+                  userId: record.registration.user.id,
+                  username: record.registration.user.userProfile?.username ?? null,
+                  displayName:
+                    record.registration.user.userProfile?.displayName ??
+                    record.registration.user.userProfile?.username ??
+                    'Participant',
+                }
+              : null,
+          team:
+            record.registration.registrationType === CompetitionRegistrationType.TEAM &&
+            record.registration.team
+              ? {
+                  id: record.registration.team.id,
+                  name: record.registration.team.name,
+                  status: record.registration.team.status,
+                }
+              : null,
+        },
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
     };
   }
 
