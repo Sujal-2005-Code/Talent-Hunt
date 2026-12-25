@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { CheckCircle2, FileText, Lock } from 'lucide-react';
+import { CheckCircle2, FileText, Lock, RotateCcw } from 'lucide-react';
 import { RoleGuard } from '@/components/auth/role-guard';
 import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
@@ -18,14 +18,18 @@ import {
 } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { LoadingIndicator } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import {
+  type AdminCompetitionSubmissionListItem,
   type AdminCompetitionSubmissionsListResponse,
   type AdminSubmissionStatus,
   listAdminCompetitionSubmissions,
   lockAdminCompetitionSubmissions,
   type LockCompetitionSubmissionsResponse,
+  reopenAdminCompetitionSubmission,
 } from '@/lib/competitions-admin-api';
 import { ApiError, getErrorMessage } from '@/lib/errors';
 
@@ -55,12 +59,47 @@ const STATUS_FILTER_OPTIONS: ReadonlyArray<{
   { value: 'DISQUALIFIED', label: 'DISQUALIFIED' },
 ];
 
+const MAX_REOPEN_REASON_LENGTH = 500;
+
 function formatUtcTimestamp(isoDate: string): string {
   const parsed = new Date(isoDate);
   if (Number.isNaN(parsed.getTime())) {
     return isoDate;
   }
   return `${parsed.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+function parseReopenUntilToIso(
+  rawValue: string,
+  judgingStartIso: string,
+  nowMs: number,
+): { iso: string | null; error: string | null } {
+  const trimmed = rawValue.trim();
+  if (!trimmed) {
+    return { iso: null, error: 'Reopen deadline is required.' };
+  }
+
+  const hasExplicitTimezone = /(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/i.test(trimmed);
+  const candidate = hasExplicitTimezone ? trimmed : `${trimmed}Z`;
+  const parsed = new Date(candidate);
+
+  if (Number.isNaN(parsed.getTime())) {
+    return {
+      iso: null,
+      error: 'Enter a valid UTC or ISO-8601 datetime (for example, 2026-12-26T10:00Z).',
+    };
+  }
+
+  if (parsed.getTime() <= nowMs) {
+    return { iso: null, error: 'Reopen deadline must be in the future.' };
+  }
+
+  const judgingStartMs = new Date(judgingStartIso).getTime();
+  if (!Number.isNaN(judgingStartMs) && parsed.getTime() > judgingStartMs) {
+    return { iso: null, error: 'Reopen deadline cannot be later than judgingStart.' };
+  }
+
+  return { iso: parsed.toISOString(), error: null };
 }
 
 function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps) {
@@ -73,6 +112,15 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
     null,
   );
   const [lockError, setLockError] = React.useState<string | null>(null);
+
+  const [reopenTarget, setReopenTarget] = React.useState<AdminCompetitionSubmissionListItem | null>(
+    null,
+  );
+  const [reopenReason, setReopenReason] = React.useState('');
+  const [reopenUntilInput, setReopenUntilInput] = React.useState('');
+  const [isReopening, setIsReopening] = React.useState(false);
+  const [reopenDialogError, setReopenDialogError] = React.useState<string | null>(null);
+  const [reopenNotice, setReopenNotice] = React.useState<string | null>(null);
 
   const fetchSubmissions = React.useCallback(
     async (targetPage: number, targetStatus: '' | AdminSubmissionStatus) => {
@@ -162,6 +210,7 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
     setIsLocking(true);
     setLockError(null);
     setLockResult(null);
+    setReopenNotice(null);
 
     try {
       const result = await lockAdminCompetitionSubmissions(competitionId);
@@ -184,6 +233,116 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
     isLocking,
     page,
     state.status,
+    statusFilter,
+  ]);
+
+  const canReopenBeforeJudging =
+    isPublished &&
+    state.status === 'ready' &&
+    !Number.isNaN(judgingStartMs) &&
+    state.evaluatedAtMs < judgingStartMs;
+
+  const isSubmissionReopenable = React.useCallback(
+    (submission: AdminCompetitionSubmissionListItem) => {
+      if (!canReopenBeforeJudging) return false;
+      if (submission.status !== 'SUBMITTED') return false;
+      if (submission.registration.status !== 'REGISTERED') return false;
+      if (
+        submission.registration.registrationType === 'TEAM' &&
+        submission.registration.team?.status !== 'REGISTERED'
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [canReopenBeforeJudging],
+  );
+
+  const handleOpenReopenDialog = React.useCallback(
+    (submission: AdminCompetitionSubmissionListItem) => {
+      setReopenTarget(submission);
+      setReopenReason('');
+      setReopenUntilInput('');
+      setReopenDialogError(null);
+      setReopenNotice(null);
+    },
+    [],
+  );
+
+  const handleCloseReopenDialog = React.useCallback(() => {
+    if (isReopening) return;
+    setReopenTarget(null);
+    setReopenDialogError(null);
+  }, [isReopening]);
+
+  const handleConfirmReopen = React.useCallback(async () => {
+    if (
+      isReopening ||
+      !reopenTarget ||
+      state.status !== 'ready' ||
+      !isSubmissionReopenable(reopenTarget)
+    ) {
+      return;
+    }
+
+    const trimmedReason = reopenReason.trim();
+    if (trimmedReason.length < 1) {
+      setReopenDialogError('Reopen reason is required.');
+      return;
+    }
+    if (trimmedReason.length > MAX_REOPEN_REASON_LENGTH) {
+      setReopenDialogError(`Reopen reason must not exceed ${MAX_REOPEN_REASON_LENGTH} characters.`);
+      return;
+    }
+
+    const parsedDeadline = parseReopenUntilToIso(
+      reopenUntilInput,
+      state.data.competition.judgingStart,
+      Date.now(),
+    );
+    if (parsedDeadline.error || !parsedDeadline.iso) {
+      setReopenDialogError(parsedDeadline.error ?? 'Invalid reopen deadline.');
+      return;
+    }
+
+    setIsReopening(true);
+    setReopenDialogError(null);
+    setReopenNotice(null);
+
+    try {
+      const response = await reopenAdminCompetitionSubmission(competitionId, reopenTarget.id, {
+        reason: trimmedReason,
+        reopenUntil: parsedDeadline.iso,
+      });
+      setReopenTarget(null);
+      setReopenReason('');
+      setReopenUntilInput('');
+      setReopenNotice(
+        `Submission "${response.submission.title}" reopened until ${
+          response.submission.reopenUntil
+            ? formatUtcTimestamp(response.submission.reopenUntil)
+            : formatUtcTimestamp(parsedDeadline.iso)
+        }.`,
+      );
+      await fetchSubmissions(page, statusFilter);
+    } catch (error) {
+      setReopenDialogError(getErrorMessage(error));
+      if (error instanceof ApiError && error.statusCode === 409) {
+        await fetchSubmissions(page, statusFilter);
+      }
+    } finally {
+      setIsReopening(false);
+    }
+  }, [
+    competitionId,
+    fetchSubmissions,
+    isReopening,
+    isSubmissionReopenable,
+    page,
+    reopenReason,
+    reopenTarget,
+    reopenUntilInput,
+    state,
     statusFilter,
   ]);
 
@@ -291,6 +450,16 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
         </div>
       ) : null}
 
+      {reopenNotice ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{reopenNotice}</span>
+        </div>
+      ) : null}
+
       {lockError ? (
         <div
           role="alert"
@@ -384,15 +553,29 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
                         : 'Participant unavailable'}
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="flex flex-wrap items-center gap-4 border-t border-border pt-3 text-xs text-muted-foreground">
-                  <span>
-                    Submitted:{' '}
-                    {submission.submittedAt
-                      ? formatUtcTimestamp(submission.submittedAt)
-                      : 'Not submitted'}
-                  </span>
-                  {submission.reopenUntil ? (
-                    <span>Reopen until: {formatUtcTimestamp(submission.reopenUntil)}</span>
+                <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <span>
+                      Submitted:{' '}
+                      {submission.submittedAt
+                        ? formatUtcTimestamp(submission.submittedAt)
+                        : 'Not submitted'}
+                    </span>
+                    {submission.reopenUntil ? (
+                      <span>Reopen until: {formatUtcTimestamp(submission.reopenUntil)}</span>
+                    ) : null}
+                  </div>
+                  {isSubmissionReopenable(submission) ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isReopening || isLocking}
+                      onClick={() => handleOpenReopenDialog(submission)}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      Reopen
+                    </Button>
                   ) : null}
                 </CardContent>
               </Card>
@@ -453,6 +636,86 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
             </Button>
             <Button type="button" disabled={isLocking} onClick={() => void handleConfirmLock()}>
               {isLocking ? 'Locking...' : 'Confirm & Lock'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={reopenTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) handleCloseReopenDialog();
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reopen Submission Draft</DialogTitle>
+            <DialogDescription>
+              Reopening returns &ldquo;{reopenTarget?.title}&rdquo; to DRAFT until the specified
+              deadline (at or before judgingStart).
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {state.status === 'ready' ? (
+              <p className="text-xs text-muted-foreground">
+                Judging starts (latest allowed deadline):{' '}
+                {formatUtcTimestamp(state.data.competition.judgingStart)}
+              </p>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <label htmlFor="reopen-reason-input" className="text-xs font-medium text-foreground">
+                Reason (required, 1–500 characters)
+              </label>
+              <Textarea
+                id="reopen-reason-input"
+                value={reopenReason}
+                maxLength={MAX_REOPEN_REASON_LENGTH}
+                disabled={isReopening}
+                placeholder="Explain why this submission is being reopened"
+                onChange={(event) => setReopenReason(event.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="reopen-until-input" className="text-xs font-medium text-foreground">
+                Reopen until (UTC, or ISO-8601 with explicit timezone offset)
+              </label>
+              <Input
+                id="reopen-until-input"
+                type="text"
+                value={reopenUntilInput}
+                disabled={isReopening}
+                placeholder="2026-12-26T10:00Z"
+                onChange={(event) => setReopenUntilInput(event.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">
+                If no timezone offset is included, the entered datetime is interpreted in UTC.
+              </p>
+            </div>
+
+            {reopenDialogError ? (
+              <div
+                role="alert"
+                className="rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+              >
+                {reopenDialogError}
+              </div>
+            ) : null}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isReopening}
+              onClick={handleCloseReopenDialog}
+            >
+              Cancel
+            </Button>
+            <Button type="button" disabled={isReopening} onClick={() => void handleConfirmReopen()}>
+              {isReopening ? 'Reopening...' : 'Confirm & Reopen'}
             </Button>
           </DialogFooter>
         </DialogContent>

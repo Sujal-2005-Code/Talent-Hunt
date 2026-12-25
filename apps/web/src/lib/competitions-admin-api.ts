@@ -3,6 +3,7 @@ import type {
   CompetitionParticipationMode,
   CompetitionStatus,
 } from '@/lib/competitions-results-api';
+import type { SubmissionDraftResponse } from '@/lib/competitions-submissions-api';
 
 export interface AdminCompetitionSummary {
   id: string;
@@ -111,6 +112,30 @@ export interface LockCompetitionSubmissionsResponse {
   unsubmittedDraftCount: number;
   excludedCount: number;
   lockedAt: string;
+}
+
+export interface ReopenSubmissionInput {
+  reason: string;
+  reopenUntil: string;
+}
+
+export interface ReopenSubmissionResponse {
+  submission: SubmissionDraftResponse;
+}
+
+export async function reopenAdminCompetitionSubmission(
+  competitionId: string,
+  submissionId: string,
+  input: ReopenSubmissionInput,
+): Promise<ReopenSubmissionResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<ReopenSubmissionResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submissionId)}/reopen`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  );
+  return response.data;
 }
 
 export async function lockAdminCompetitionSubmissions(
