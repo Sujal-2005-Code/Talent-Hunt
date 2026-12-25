@@ -57,6 +57,81 @@ interface ApiSuccessEnvelope<T> {
   data: T;
 }
 
+export type AdminSubmissionStatus = 'DRAFT' | 'SUBMITTED' | 'LOCKED' | 'DISQUALIFIED';
+
+export interface AdminCompetitionSubmissionListItem {
+  id: string;
+  title: string;
+  status: AdminSubmissionStatus;
+  currentVersion: number;
+  submittedAt: string | null;
+  reopenUntil: string | null;
+  registration: {
+    id: string;
+    registrationType: 'INDIVIDUAL' | 'TEAM';
+    status: 'REGISTERED' | 'WITHDRAWN' | 'DISQUALIFIED';
+    participant: {
+      userId: string;
+      username: string | null;
+      displayName: string;
+    } | null;
+    team: {
+      id: string;
+      name: string;
+      status: string;
+    } | null;
+  };
+}
+
+export interface AdminCompetitionSubmissionsListResponse {
+  competition: {
+    id: string;
+    status: CompetitionStatus;
+    judgingStart: string;
+  };
+  submissions: AdminCompetitionSubmissionListItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface ListAdminSubmissionsParams {
+  status?: AdminSubmissionStatus;
+  page?: number;
+  limit?: number;
+}
+
+export async function listAdminCompetitionSubmissions(
+  competitionId: string,
+  params?: ListAdminSubmissionsParams,
+): Promise<AdminCompetitionSubmissionsListResponse> {
+  const searchParams = new URLSearchParams();
+  if (params?.status !== undefined) {
+    searchParams.set('status', params.status);
+  }
+  if (params?.page !== undefined) {
+    searchParams.set('page', String(params.page));
+  }
+  if (params?.limit !== undefined) {
+    searchParams.set('limit', String(params.limit));
+  }
+
+  const query = searchParams.toString();
+  const basePath = `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions`;
+  const path = query.length > 0 ? `${basePath}?${query}` : basePath;
+  const response = await apiFetch<ApiSuccessEnvelope<AdminCompetitionSubmissionsListResponse>>(
+    path,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data;
+}
+
 export async function listAdminCompetitions(
   params?: ListAdminCompetitionsParams,
 ): Promise<AdminCompetitionsListResponse> {

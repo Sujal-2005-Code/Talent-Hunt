@@ -148,13 +148,22 @@ function AdminCompetitionsContent() {
                   <span className="text-xs text-muted-foreground">
                     {competition.category ? competition.category.name : 'Open Category'}
                   </span>
-                  <Button variant="outline" size="sm" asChild>
-                    <Link
-                      href={`/admin/competitions/${encodeURIComponent(competition.id)}/results`}
-                    >
-                      Results
-                    </Link>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
+                        href={`/admin/competitions/${encodeURIComponent(competition.id)}/submissions`}
+                      >
+                        Submissions
+                      </Link>
+                    </Button>
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
+                        href={`/admin/competitions/${encodeURIComponent(competition.id)}/results`}
+                      >
+                        Results
+                      </Link>
+                    </Button>
+                  </div>
                 </CardContent>
               </Card>
             ))}
