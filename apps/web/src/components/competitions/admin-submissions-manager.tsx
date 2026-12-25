@@ -565,18 +565,27 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
                       <span>Reopen until: {formatUtcTimestamp(submission.reopenUntil)}</span>
                     ) : null}
                   </div>
-                  {isSubmissionReopenable(submission) ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={isReopening || isLocking}
-                      onClick={() => handleOpenReopenDialog(submission)}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      Reopen
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" asChild>
+                      <Link
+                        href={`/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submission.id)}/judges`}
+                      >
+                        Manage Judges
+                      </Link>
                     </Button>
-                  ) : null}
+                    {isSubmissionReopenable(submission) ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isReopening || isLocking}
+                        onClick={() => handleOpenReopenDialog(submission)}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        Reopen
+                      </Button>
+                    ) : null}
+                  </div>
                 </CardContent>
               </Card>
             ))}

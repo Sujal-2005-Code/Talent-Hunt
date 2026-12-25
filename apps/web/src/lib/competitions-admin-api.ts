@@ -315,6 +315,114 @@ export async function removeAdminCompetitionJudge(
   return response.data;
 }
 
+export type SubmissionJudgeAssignmentStatus =
+  'ASSIGNED' | 'IN_PROGRESS' | 'COMPLETED' | 'RECUSED' | 'REMOVED';
+
+export interface AdminSubmissionJudgeAssignmentItem {
+  id: string;
+  competitionId: string;
+  submissionId: string;
+  competitionJudgeId: string;
+  judgeUserId: string;
+  judgeFullName: string;
+  judgeEmail: string;
+  status: SubmissionJudgeAssignmentStatus;
+  assignedById: string | null;
+  removedAt: string | null;
+  removedById: string | null;
+  removedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListSubmissionJudgeAssignmentsResponse {
+  submissionId: string;
+  assignments: AdminSubmissionJudgeAssignmentItem[];
+  activeJudgeCount: number;
+  minimumRequiredJudges: number;
+  meetsMinimumJudges: boolean;
+}
+
+export interface SubmissionJudgeAssignmentResponse {
+  id: string;
+  competitionId: string;
+  submissionId: string;
+  competitionJudgeId: string;
+  judgeUserId: string;
+  status: SubmissionJudgeAssignmentStatus;
+  assignedById: string | null;
+  removedAt: string | null;
+  removedById: string | null;
+  removedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubmissionAssignmentMutationResponse {
+  assignment: SubmissionJudgeAssignmentResponse;
+  replacementAssignment?: SubmissionJudgeAssignmentResponse;
+  activeJudgeCount: number;
+  minimumRequiredJudges: number;
+  meetsMinimumJudges: boolean;
+}
+
+export interface RemoveSubmissionJudgeInput {
+  reason?: string;
+  replacementJudgeUserId?: string;
+}
+
+export async function listAdminSubmissionJudgeAssignments(
+  competitionId: string,
+  submissionId: string,
+): Promise<ListSubmissionJudgeAssignmentsResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<ListSubmissionJudgeAssignmentsResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submissionId)}/judges`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data;
+}
+
+export async function assignAdminSubmissionJudge(
+  competitionId: string,
+  submissionId: string,
+  judgeUserId: string,
+): Promise<SubmissionAssignmentMutationResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<SubmissionAssignmentMutationResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submissionId)}/judges`,
+    {
+      method: 'POST',
+      body: { judgeUserId },
+    },
+  );
+  return response.data;
+}
+
+export async function removeAdminSubmissionJudge(
+  competitionId: string,
+  submissionId: string,
+  judgeUserId: string,
+  input?: RemoveSubmissionJudgeInput,
+): Promise<SubmissionAssignmentMutationResponse> {
+  const trimmedReason = input?.reason?.trim();
+  const trimmedReplacement = input?.replacementJudgeUserId?.trim();
+  const body: RemoveSubmissionJudgeInput = {
+    ...(trimmedReason ? { reason: trimmedReason } : {}),
+    ...(trimmedReplacement ? { replacementJudgeUserId: trimmedReplacement } : {}),
+  };
+
+  const response = await apiFetch<ApiSuccessEnvelope<SubmissionAssignmentMutationResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submissionId)}/judges/${encodeURIComponent(judgeUserId)}`,
+    {
+      method: 'DELETE',
+      ...(Object.keys(body).length > 0 ? { body } : {}),
+    },
+  );
+  return response.data;
+}
+
 export async function listAdminCompetitionCriteria(
   competitionId: string,
 ): Promise<CompetitionRubricListResponse> {

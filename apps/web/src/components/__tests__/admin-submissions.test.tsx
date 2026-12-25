@@ -164,6 +164,17 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
     // Before judgingStart -> bulk lock is disabled; SUBMITTED+REGISTERED sub_ind_1 is reopenable, DRAFT sub_team_1 is not
     expect(screen.getByRole('button', { name: 'Lock Eligible Submissions' })).toBeDisabled();
     expect(screen.getAllByRole('button', { name: 'Reopen' })).toHaveLength(1);
+
+    const manageJudgeLinks = screen.getAllByRole('link', { name: 'Manage Judges' });
+    expect(manageJudgeLinks).toHaveLength(2);
+    expect(manageJudgeLinks[0]).toHaveAttribute(
+      'href',
+      '/admin/competitions/comp_1/submissions/sub_ind_1/judges',
+    );
+    expect(manageJudgeLinks[1]).toHaveAttribute(
+      'href',
+      '/admin/competitions/comp_1/submissions/sub_team_1/judges',
+    );
   });
 
   it('supports status filtering and pagination with boundary states', async () => {
