@@ -67,6 +67,23 @@ export interface MyRegistrationsResponse {
       };
     };
   }>;
+  incomingTeamInvitations: Array<{
+    id: string;
+    role: CompetitionTeamMemberRole;
+    status: CompetitionTeamMemberStatus;
+    invitedAt: string;
+    team: {
+      id: string;
+      name: string;
+      status: CompetitionTeamStatus;
+      competition: {
+        id: string;
+        slug: string;
+        title: string;
+        registrationEnd: string;
+      };
+    };
+  }>;
 }
 
 @Injectable()
@@ -268,8 +285,9 @@ export class CompetitionsRegistrationService {
     authUser: SessionAuthenticatedUser,
     referenceDate: Date = new Date(),
   ): Promise<MyRegistrationsResponse> {
-    const [individualRecords, teamMemberRecords] = await this.prisma.$transaction([
-      this.prisma.competitionRegistration.findMany({
+    const [individualRecords, teamMemberRecords, incomingInviteRecords] =
+      await this.prisma.$transaction([
+        this.prisma.competitionRegistration.findMany({
         where: {
           userId: authUser.id,
           registrationType: CompetitionRegistrationType.INDIVIDUAL,
@@ -313,23 +331,58 @@ export class CompetitionsRegistrationService {
           role: true,
           status: true,
           respondedAt: true,
-          team: {
-            select: {
-              id: true,
-              name: true,
-              status: true,
-              competition: {
-                select: {
-                  id: true,
-                  slug: true,
-                  title: true,
+            team: {
+              select: {
+                id: true,
+                name: true,
+                status: true,
+                competition: {
+                  select: {
+                    id: true,
+                    slug: true,
+                    title: true,
+                  },
                 },
               },
             },
           },
-        },
-      }),
-    ]);
+        }),
+        this.prisma.competitionTeamMember.findMany({
+          where: {
+            userId: authUser.id,
+            status: CompetitionTeamMemberStatus.INVITED,
+            team: {
+              status: CompetitionTeamStatus.FORMING,
+              competition: {
+                status: CompetitionStatus.PUBLISHED,
+              },
+            },
+          },
+          orderBy: [{ invitedAt: 'desc' }, { id: 'desc' }],
+          take: 50,
+          select: {
+            id: true,
+            role: true,
+            status: true,
+            invitedAt: true,
+            team: {
+              select: {
+                id: true,
+                name: true,
+                status: true,
+                competition: {
+                  select: {
+                    id: true,
+                    slug: true,
+                    title: true,
+                    registrationEnd: true,
+                  },
+                },
+              },
+            },
+          },
+        }),
+      ]);
 
     return {
       individualRegistrations: individualRecords.map((record) => ({
@@ -361,6 +414,23 @@ export class CompetitionsRegistrationService {
         status: member.status,
         respondedAt: member.respondedAt ? member.respondedAt.toISOString() : null,
         team: member.team,
+      })),
+      incomingTeamInvitations: incomingInviteRecords.map((invite) => ({
+        id: invite.id,
+        role: invite.role,
+        status: invite.status,
+        invitedAt: invite.invitedAt.toISOString(),
+        team: {
+          id: invite.team.id,
+          name: invite.team.name,
+          status: invite.team.status,
+          competition: {
+            id: invite.team.competition.id,
+            slug: invite.team.competition.slug,
+            title: invite.team.competition.title,
+            registrationEnd: invite.team.competition.registrationEnd.toISOString(),
+          },
+        },
       })),
     };
   }

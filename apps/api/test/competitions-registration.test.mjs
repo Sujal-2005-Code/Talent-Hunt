@@ -509,11 +509,58 @@ test('Live PostgreSQL individual registration, eligibility, boundaries, capacity
       ConflictException,
     );
 
-    // 8. Personal registrations endpoint
+    // 8. Personal registrations endpoint (including incoming pending team invitations)
+    const formingTeam = await prisma.competitionTeam.create({
+      data: {
+        competitionId: compBoth.id,
+        name: 'Pending Invite Squad',
+        normalizedName: 'pending invite squad',
+        leaderId: t0,
+        status: 'FORMING',
+      },
+    });
+    const pendingInvite = await prisma.competitionTeamMember.create({
+      data: {
+        teamId: formingTeam.id,
+        competitionId: compBoth.id,
+        userId: t2,
+        role: 'MEMBER',
+        status: 'INVITED',
+        invitedById: t0,
+      },
+    });
+    // Non-INVITED / other-user memberships must not appear in t2's incomingTeamInvitations
+    await prisma.competitionTeamMember.create({
+      data: {
+        teamId: formingTeam.id,
+        competitionId: compBoth.id,
+        userId: t3,
+        role: 'MEMBER',
+        status: 'INVITED',
+        invitedById: t0,
+      },
+    });
+
     const myRegs = await controller.getMyRegistrations(makeAuthUser(t1));
     assert.equal(myRegs.success, true);
     assert.equal(Array.isArray(myRegs.data.individualRegistrations), true);
     assert.equal(myRegs.data.teamMemberships.length, 1);
+    assert.deepEqual(myRegs.data.incomingTeamInvitations, []);
+
+    const t2Regs = await controller.getMyRegistrations(makeAuthUser(t2));
+    assert.equal(t2Regs.success, true);
+    assert.equal(t2Regs.data.incomingTeamInvitations.length, 1);
+    assert.equal(t2Regs.data.incomingTeamInvitations[0].id, pendingInvite.id);
+    assert.equal(t2Regs.data.incomingTeamInvitations[0].status, 'INVITED');
+    assert.equal(t2Regs.data.incomingTeamInvitations[0].team.id, formingTeam.id);
+    assert.equal(t2Regs.data.incomingTeamInvitations[0].team.name, 'Pending Invite Squad');
+    assert.equal(t2Regs.data.incomingTeamInvitations[0].team.status, 'FORMING');
+    assert.equal(t2Regs.data.incomingTeamInvitations[0].team.competition.slug, compBothSlug);
+    assert.equal(typeof t2Regs.data.incomingTeamInvitations[0].invitedAt, 'string');
+    assert.equal(
+      typeof t2Regs.data.incomingTeamInvitations[0].team.competition.registrationEnd,
+      'string',
+    );
 
     // 9. Transaction rollback on failure leaves no partial registration
     const failingPrisma = new Proxy(prisma, {
