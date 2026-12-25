@@ -101,6 +101,19 @@ export class CompetitionsTeamsController {
     return createSuccessResponse(data);
   }
 
+  @Delete(':teamId/invites/:memberId')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async revokeInvite(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('slug') slug: string,
+    @Param('teamId') teamId: string,
+    @Param('memberId') memberId: string,
+  ): Promise<ApiSuccessResponse<{ member: CompetitionTeamMemberResponse }>> {
+    const data = await this.teamsService.revokeInvite(user, slug, teamId, memberId);
+    return createSuccessResponse(data);
+  }
+
   @Post(':teamId/register')
   @UseGuards(OriginCsrfGuard)
   @HttpCode(HttpStatus.OK)

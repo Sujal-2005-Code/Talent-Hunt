@@ -1224,3 +1224,309 @@ test('Live PostgreSQL withdrawn team lifecycle: leave, remove, leadership transf
     await prisma.$disconnect();
   }
 });
+
+test('Live PostgreSQL pending team invitation revocation: auth, deadline, status, capacity, stale invite, and concurrency', async () => {
+  const { PrismaClient, CompetitionParticipationMode, CompetitionStatus, CompetitionTeamAuditAction, CompetitionTeamMemberStatus, UserRole } = await import('@prisma/client');
+  const { PrismaService } = await import('../dist/prisma/prisma.service.js');
+  const { CompetitionEligibilityService } = await import(
+    '../dist/competitions/competition-eligibility.service.js'
+  );
+  const { CompetitionsTeamsService } = await import(
+    '../dist/competitions/competitions-teams.service.js'
+  );
+
+  const prisma = new PrismaService();
+  const eligibilityService = new CompetitionEligibilityService(prisma);
+  const teamsService = new CompetitionsTeamsService(prisma, eligibilityService);
+
+  const runId = crypto.randomBytes(4).toString('hex');
+  const adminId = `revoke_admin_${runId}`;
+  const users = Array.from({ length: 4 }, (_, i) => ({
+    id: `revoke_u${i}_${runId}`,
+    email: `revoke_u${i}_${runId}@talenthunt.test`,
+    username: `revoke_u${i}_${runId}`,
+  }));
+
+  const makeAuthUser = (userId) => ({
+    id: userId,
+    email: `${userId}@talenthunt.test`,
+    role: UserRole.TALENT,
+    roles: [UserRole.TALENT],
+    permissions: ['competition:participate'],
+  });
+
+  const now = Date.now();
+  const regStart = new Date(now - 2 * 3_600_000);
+  const regEnd = new Date(now + 4 * 3_600_000);
+  const compStart = new Date(now + 1 * 3_600_000);
+  const subEnd = new Date(now + 8 * 3_600_000);
+  const judgStart = new Date(now + 9 * 3_600_000);
+  const judgEnd = new Date(now + 12 * 3_600_000);
+  const compEnd = new Date(now + 13 * 3_600_000);
+  const insideWindow = new Date(now);
+  const compSlug = `revoke-comp-${runId}`;
+
+  let compId = null;
+
+  try {
+    await prisma.$connect();
+
+    const talentRole = await prisma.role.upsert({
+      where: { name: UserRole.TALENT },
+      update: {},
+      create: {
+        name: UserRole.TALENT,
+        description: 'Talent role',
+        isSystem: true,
+      },
+    });
+
+    await prisma.user.create({
+      data: {
+        id: adminId,
+        email: `${adminId}@talenthunt.test`,
+        passwordHash: 'hash',
+        fullName: 'Revoke Admin',
+        role: UserRole.ADMIN,
+        emailVerified: true,
+      },
+    });
+    for (const u of users) {
+      await prisma.user.create({
+        data: {
+          id: u.id,
+          email: u.email,
+          passwordHash: 'hash',
+          fullName: `User ${u.id}`,
+          role: UserRole.TALENT,
+          status: 'ACTIVE',
+          emailVerified: true,
+          userRoles: {
+            create: {
+              roleId: talentRole.id,
+            },
+          },
+          userProfile: {
+            create: {
+              username: u.username,
+              displayName: `Display ${u.id}`,
+              commonStatus: 'COMPLETED',
+            },
+          },
+          talentProfile: {
+            create: {
+              onboardingStatus: 'COMPLETED',
+            },
+          },
+        },
+      });
+    }
+
+    const comp = await prisma.competition.create({
+      data: {
+        slug: compSlug,
+        title: `Revoke Comp ${runId}`,
+        description: 'Testing pending invite revocation.',
+        rules: 'Team rules.',
+        status: CompetitionStatus.PUBLISHED,
+        participationMode: CompetitionParticipationMode.TEAM,
+        minTeamSize: 2,
+        maxTeamSize: 2,
+        registrationStart: regStart,
+        registrationEnd: regEnd,
+        competitionStart: compStart,
+        submissionEnd: subEnd,
+        judgingStart: judgStart,
+        judgingEnd: judgEnd,
+        competitionEnd: compEnd,
+        publishedAt: regStart,
+        createdById: adminId,
+      },
+    });
+    compId = comp.id;
+
+    const [u0, u1, u2] = users;
+    const { team } = await teamsService.createTeam(
+      makeAuthUser(u0.id),
+      compSlug,
+      { name: `Revoke Squad ${runId}` },
+      insideWindow,
+    );
+
+    // Fill maxTeamSize (2): u0 (LEADER ACCEPTED) + u1 (INVITED)
+    const inviteU1 = await teamsService.inviteMember(
+      makeAuthUser(u0.id),
+      compSlug,
+      team.id,
+      { username: u1.username },
+      insideWindow,
+    );
+
+    // Capacity is full (1 ACCEPTED + 1 INVITED = 2) -> u2 invite fails
+    await assert.rejects(
+      () =>
+        teamsService.inviteMember(
+          makeAuthUser(u0.id),
+          compSlug,
+          team.id,
+          { username: u2.username },
+          insideWindow,
+        ),
+      ConflictException,
+    );
+
+    // Non-leader cannot revoke
+    await assert.rejects(
+      () =>
+        teamsService.revokeInvite(
+          makeAuthUser(u1.id),
+          compSlug,
+          team.id,
+          inviteU1.member.id,
+          insideWindow,
+        ),
+      ForbiddenException,
+    );
+
+    // Deadline check: now >= registrationEnd rejected
+    await assert.rejects(
+      () =>
+        teamsService.revokeInvite(
+          makeAuthUser(u0.id),
+          compSlug,
+          team.id,
+          inviteU1.member.id,
+          regEnd,
+        ),
+      ConflictException,
+    );
+
+    // Leader revokes u1's pending invite -> REMOVED, audit logged, capacity freed
+    const revokedU1 = await teamsService.revokeInvite(
+      makeAuthUser(u0.id),
+      compSlug,
+      team.id,
+      inviteU1.member.id,
+      insideWindow,
+    );
+    assert.equal(revokedU1.member.status, CompetitionTeamMemberStatus.REMOVED);
+    assert.ok(revokedU1.member.removedAt);
+
+    const revokeLog = await prisma.competitionTeamAuditLog.findFirstOrThrow({
+      where: {
+        teamId: team.id,
+        targetUserId: u1.id,
+        action: CompetitionTeamAuditAction.MEMBER_REMOVED,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    assert.deepEqual(revokeLog.metadata, {
+      reason: 'INVITE_REVOKED',
+      memberId: inviteU1.member.id,
+    });
+
+    // Re-invite u1 (creates a new memberId) -> succeeds; stale old memberId cannot revoke newer invite
+    const reInvitedU1 = await teamsService.inviteMember(
+      makeAuthUser(u0.id),
+      compSlug,
+      team.id,
+      { username: u1.username },
+      insideWindow,
+    );
+    assert.notEqual(reInvitedU1.member.id, inviteU1.member.id);
+
+    await assert.rejects(
+      () =>
+        teamsService.revokeInvite(
+          makeAuthUser(u0.id),
+          compSlug,
+          team.id,
+          inviteU1.member.id,
+          insideWindow,
+        ),
+      ConflictException,
+    );
+    const newerRow = await prisma.competitionTeamMember.findUniqueOrThrow({
+      where: { id: reInvitedU1.member.id },
+      select: { status: true },
+    });
+    assert.equal(newerRow.status, CompetitionTeamMemberStatus.INVITED);
+
+    // Concurrent accept vs revoke: exactly one succeeds
+    const [acceptRes, revokeRes] = await Promise.allSettled([
+      teamsService.acceptInvite(makeAuthUser(u1.id), compSlug, team.id, insideWindow),
+      teamsService.revokeInvite(
+        makeAuthUser(u0.id),
+        compSlug,
+        team.id,
+        reInvitedU1.member.id,
+        insideWindow,
+      ),
+    ]);
+    const outcomes = [acceptRes.status, revokeRes.status].sort();
+    assert.deepEqual(outcomes, ['fulfilled', 'rejected']);
+
+    // If revoked won, re-invite u2 and accept so we can test REGISTERED team rejection; if accept won, u1 is ACCEPTED
+    const currentU1 = await prisma.competitionTeamMember.findUniqueOrThrow({
+      where: { id: reInvitedU1.member.id },
+      select: { status: true },
+    });
+    if (currentU1.status === CompetitionTeamMemberStatus.ACCEPTED) {
+      // Cannot revoke an ACCEPTED member via revokeInvite
+      await assert.rejects(
+        () =>
+          teamsService.revokeInvite(
+            makeAuthUser(u0.id),
+            compSlug,
+            team.id,
+            reInvitedU1.member.id,
+            insideWindow,
+          ),
+        ConflictException,
+      );
+    } else {
+      const invU2 = await teamsService.inviteMember(
+        makeAuthUser(u0.id),
+        compSlug,
+        team.id,
+        { username: u2.username },
+        insideWindow,
+      );
+      await teamsService.acceptInvite(makeAuthUser(u2.id), compSlug, team.id, insideWindow);
+      await assert.rejects(
+        () =>
+          teamsService.revokeInvite(
+            makeAuthUser(u0.id),
+            compSlug,
+            team.id,
+            invU2.member.id,
+            insideWindow,
+          ),
+        ConflictException,
+      );
+    }
+
+    // Register team -> REGISTERED team cannot revoke
+    await teamsService.registerTeam(makeAuthUser(u0.id), compSlug, team.id, insideWindow);
+    await assert.rejects(
+      () =>
+        teamsService.revokeInvite(
+          makeAuthUser(u0.id),
+          compSlug,
+          team.id,
+          reInvitedU1.member.id,
+          insideWindow,
+        ),
+      ConflictException,
+    );
+  } finally {
+    if (compId) {
+      await prisma.competitionRegistration.deleteMany({ where: { competitionId: compId } });
+      await prisma.competition.deleteMany({ where: { id: compId } });
+    }
+    await prisma.user.deleteMany({
+      where: { id: { in: [adminId, ...users.map((u) => u.id)] } },
+    });
+    await prisma.$disconnect();
+  }
+});

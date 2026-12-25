@@ -669,6 +669,116 @@ export class CompetitionsTeamsService {
     return { member };
   }
 
+  async revokeInvite(
+    authUser: SessionAuthenticatedUser,
+    slug: string,
+    teamId: string,
+    rawMemberId: string,
+    referenceDate: Date = new Date(),
+  ): Promise<{ member: CompetitionTeamMemberResponse }> {
+    const memberId = rawMemberId.trim();
+    if (!memberId) {
+      throw new BadRequestException('Invalid pending invitation identifier.');
+    }
+
+    const member = await this.prisma.$transaction(async (tx) => {
+      const competition = await this.eligibilityService.lockPublishedCompetitionBySlugForUpdate(
+        tx,
+        slug,
+      );
+      this.assertCompetitionAllowsTeam(competition);
+
+      if (referenceDate.getTime() >= competition.registrationEnd.getTime()) {
+        throw new ConflictException(
+          'Competition registration window has closed; pending invitations can no longer be revoked.',
+        );
+      }
+
+      const team = await this.lockTeamForUpdate(tx, competition.id, teamId);
+
+      if (team.leaderId !== authUser.id) {
+        throw new ForbiddenException('Only the team leader can revoke pending invitations.');
+      }
+
+      if (team.status !== CompetitionTeamStatus.FORMING) {
+        throw new ConflictException(
+          'Pending invitations can only be revoked while the team is FORMING.',
+        );
+      }
+
+      const target = await tx.competitionTeamMember.findFirst({
+        where: {
+          id: memberId,
+          teamId: team.id,
+          competitionId: competition.id,
+        },
+        select: {
+          id: true,
+          userId: true,
+          status: true,
+        },
+      });
+
+      if (!target) {
+        throw new NotFoundException('Pending team invitation not found.');
+      }
+
+      if (target.status !== CompetitionTeamMemberStatus.INVITED) {
+        throw new ConflictException('Only pending INVITED memberships can be revoked.');
+      }
+
+      const updatedCount = await tx.competitionTeamMember.updateMany({
+        where: {
+          id: target.id,
+          teamId: team.id,
+          competitionId: competition.id,
+          status: CompetitionTeamMemberStatus.INVITED,
+        },
+        data: {
+          status: CompetitionTeamMemberStatus.REMOVED,
+          removedAt: referenceDate,
+        },
+      });
+
+      if (updatedCount.count !== 1) {
+        throw new ConflictException('Invitation was already responded to concurrently.');
+      }
+
+      await tx.competitionTeamAuditLog.create({
+        data: {
+          teamId: team.id,
+          actorUserId: authUser.id,
+          targetUserId: target.userId,
+          action: CompetitionTeamAuditAction.MEMBER_REMOVED,
+          metadata: {
+            reason: 'INVITE_REVOKED',
+            memberId: target.id,
+          },
+        },
+      });
+
+      const updatedMember = await tx.competitionTeamMember.findUniqueOrThrow({
+        where: { id: target.id },
+        select: {
+          id: true,
+          teamId: true,
+          competitionId: true,
+          userId: true,
+          role: true,
+          status: true,
+          invitedAt: true,
+          respondedAt: true,
+          leftAt: true,
+          removedAt: true,
+        },
+      });
+
+      return this.toMemberResponse(updatedMember, false);
+    });
+
+    return { member };
+  }
+
   async registerTeam(
     authUser: SessionAuthenticatedUser,
     slug: string,
