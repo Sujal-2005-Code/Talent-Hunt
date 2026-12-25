@@ -412,10 +412,23 @@ export function PublicCompetitionDetailView({ slug }: PublicCompetitionDetailVie
                   ) : null}
 
                   {competition.participationMode === 'TEAM' ? (
-                    <div className="rounded-md border border-border bg-muted/30 px-4 py-3 text-sm text-foreground">
-                      This is a team competition (team size {competition.minTeamSize}–
-                      {competition.maxTeamSize}). Individual registration is not available; team
-                      creation and registration workflows are handled separately.
+                    <div className="space-y-3 rounded-md border border-border bg-muted/30 px-4 py-3 text-sm text-foreground">
+                      <p>
+                        This is a team competition (team size {competition.minTeamSize}–
+                        {competition.maxTeamSize}). Individual registration is not available; team
+                        creation and registration workflows are handled separately.
+                      </p>
+                      {canParticipate && competition.status === 'PUBLISHED' ? (
+                        <div>
+                          <Button variant="outline" size="sm" asChild>
+                            <Link
+                              href={`/competitions/${encodeURIComponent(competition.slug)}/team`}
+                            >
+                              Manage Team
+                            </Link>
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : authStatus === 'loading' ? (
                     <LoadingIndicator showLabel label="Checking account session..." />
@@ -535,6 +548,18 @@ export function PublicCompetitionDetailView({ slug }: PublicCompetitionDetailVie
                           </Button>
                         </div>
                       )}
+                      {competition.participationMode === 'BOTH' &&
+                      competition.status === 'PUBLISHED' ? (
+                        <div className="border-t border-border pt-3">
+                          <Button variant="outline" size="sm" asChild>
+                            <Link
+                              href={`/competitions/${encodeURIComponent(competition.slug)}/team`}
+                            >
+                              Manage Team
+                            </Link>
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   )}
                 </CardContent>

@@ -1,0 +1,649 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { CheckCircle2, Mail, ShieldAlert, Trophy, Users } from 'lucide-react';
+import { RoleGuard } from '@/components/auth/role-guard';
+import { AppShell } from '@/components/layout/app-shell';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ErrorState } from '@/components/ui/error-state';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { LoadingIndicator } from '@/components/ui/spinner';
+import {
+  getPublicCompetitionBySlug,
+  type PublicCompetitionDetails,
+} from '@/lib/competitions-public-api';
+import {
+  getMyRegistrations,
+  type IndividualRegistrationSummary,
+  type MyRegistrationsResponse,
+} from '@/lib/competitions-registration-api';
+import {
+  type CompetitionTeamDetailResponse,
+  type CompetitionTeamMemberResponse,
+  createCompetitionTeam,
+  getCompetitionTeamDetails,
+} from '@/lib/competitions-teams-api';
+import { ApiError, getErrorMessage } from '@/lib/errors';
+
+export interface TeamParticipationManagerProps {
+  slug: string;
+}
+
+const MIN_TEAM_NAME_LENGTH = 2;
+const MAX_TEAM_NAME_LENGTH = 80;
+
+type LoadState =
+  | { status: 'loading' }
+  | { status: 'unavailable'; title: string; message: string }
+  | { status: 'ineligible'; title: string; message: string }
+  | { status: 'error'; message: string }
+  | {
+      status: 'ready';
+      competition: PublicCompetitionDetails;
+      teamDetail: CompetitionTeamDetailResponse | null;
+      evaluatedAtMs: number;
+    };
+
+function formatUtcTimestamp(isoDate: string): string {
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) {
+    return isoDate;
+  }
+  return `${parsed.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+function selectCompetitionIndividualRegistration(
+  registrations: IndividualRegistrationSummary[],
+  competition: PublicCompetitionDetails,
+): IndividualRegistrationSummary | null {
+  const matching = registrations.filter(
+    (item) => item.competition.id === competition.id || item.competition.slug === competition.slug,
+  );
+  if (matching.length === 0) return null;
+  return (
+    matching.find((item) => item.status === 'DISQUALIFIED') ??
+    matching.find((item) => item.status === 'REGISTERED') ??
+    matching[0] ??
+    null
+  );
+}
+
+function findCompetitionTeamId(
+  registrations: MyRegistrationsResponse,
+  competition: PublicCompetitionDetails,
+): string | null {
+  const accepted = registrations.teamMemberships.find(
+    (m) => m.team.competition.id === competition.id || m.team.competition.slug === competition.slug,
+  );
+  if (accepted) {
+    return accepted.team.id;
+  }
+  const invited = (registrations.incomingTeamInvitations ?? []).find(
+    (inv) =>
+      inv.team.competition.id === competition.id || inv.team.competition.slug === competition.slug,
+  );
+  return invited ? invited.team.id : null;
+}
+
+function formatMemberName(member: CompetitionTeamMemberResponse): string {
+  if (member.user?.displayName) {
+    return member.user.username
+      ? `${member.user.displayName} (@${member.user.username})`
+      : member.user.displayName;
+  }
+  if (member.user?.username) {
+    return `@${member.user.username}`;
+  }
+  return member.userId;
+}
+
+function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
+  const [loadState, setLoadState] = React.useState<LoadState>({ status: 'loading' });
+  const [teamName, setTeamName] = React.useState('');
+  const [isCreating, setIsCreating] = React.useState(false);
+  const [actionNotice, setActionNotice] = React.useState<string | null>(null);
+  const [actionError, setActionError] = React.useState<string | null>(null);
+
+  const loadWorkspace = React.useCallback(
+    async (options?: { preserveNotice?: boolean }) => {
+      if (!options?.preserveNotice) {
+        setActionNotice(null);
+      }
+
+      let competition: PublicCompetitionDetails;
+      try {
+        competition = await getPublicCompetitionBySlug(slug);
+      } catch (error) {
+        if (error instanceof ApiError && error.statusCode === 404) {
+          setLoadState({
+            status: 'unavailable',
+            title: 'Competition not found',
+            message: 'This competition could not be found or is not publicly available.',
+          });
+          return;
+        }
+        setLoadState({ status: 'error', message: getErrorMessage(error) });
+        return;
+      }
+
+      let registrations: MyRegistrationsResponse;
+      try {
+        registrations = await getMyRegistrations();
+      } catch (error) {
+        setLoadState({ status: 'error', message: getErrorMessage(error) });
+        return;
+      }
+
+      if (competition.participationMode !== 'TEAM' && competition.participationMode !== 'BOTH') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Team participation unavailable',
+          message: 'This competition does not support team participation.',
+        });
+        return;
+      }
+
+      if (competition.status !== 'PUBLISHED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Team workspace unavailable',
+          message: `Team participation can only be managed while the competition is PUBLISHED (current status: ${competition.status}).`,
+        });
+        return;
+      }
+
+      const teamId = findCompetitionTeamId(registrations, competition);
+      if (teamId) {
+        try {
+          const teamDetail = await getCompetitionTeamDetails(slug, teamId);
+          setLoadState({
+            status: 'ready',
+            competition,
+            teamDetail,
+            evaluatedAtMs: Date.now(),
+          });
+          return;
+        } catch (error) {
+          setLoadState({ status: 'error', message: getErrorMessage(error) });
+          return;
+        }
+      }
+
+      const indivReg = selectCompetitionIndividualRegistration(
+        registrations.individualRegistrations,
+        competition,
+      );
+      if (indivReg?.status === 'DISQUALIFIED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Participation disqualified',
+          message:
+            'Your participation in this competition is disqualified and cannot create or join a team.',
+        });
+        return;
+      }
+      if (indivReg?.status === 'REGISTERED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Individual registration active',
+          message:
+            'You already have an active individual registration in this competition and cannot create a team.',
+        });
+        return;
+      }
+
+      setLoadState({
+        status: 'ready',
+        competition,
+        teamDetail: null,
+        evaluatedAtMs: Date.now(),
+      });
+    },
+    [slug],
+  );
+
+  React.useEffect(() => {
+    let cancelled = false;
+
+    async function runInitialLoad() {
+      let competition: PublicCompetitionDetails;
+      try {
+        competition = await getPublicCompetitionBySlug(slug);
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiError && error.statusCode === 404) {
+          setLoadState({
+            status: 'unavailable',
+            title: 'Competition not found',
+            message: 'This competition could not be found or is not publicly available.',
+          });
+          return;
+        }
+        setLoadState({ status: 'error', message: getErrorMessage(error) });
+        return;
+      }
+
+      let registrations: MyRegistrationsResponse;
+      try {
+        registrations = await getMyRegistrations();
+      } catch (error) {
+        if (!cancelled) {
+          setLoadState({ status: 'error', message: getErrorMessage(error) });
+        }
+        return;
+      }
+
+      if (cancelled) return;
+
+      if (competition.participationMode !== 'TEAM' && competition.participationMode !== 'BOTH') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Team participation unavailable',
+          message: 'This competition does not support team participation.',
+        });
+        return;
+      }
+
+      if (competition.status !== 'PUBLISHED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Team workspace unavailable',
+          message: `Team participation can only be managed while the competition is PUBLISHED (current status: ${competition.status}).`,
+        });
+        return;
+      }
+
+      const teamId = findCompetitionTeamId(registrations, competition);
+      if (teamId) {
+        try {
+          const teamDetail = await getCompetitionTeamDetails(slug, teamId);
+          if (cancelled) return;
+          setLoadState({
+            status: 'ready',
+            competition,
+            teamDetail,
+            evaluatedAtMs: Date.now(),
+          });
+          return;
+        } catch (error) {
+          if (!cancelled) {
+            setLoadState({ status: 'error', message: getErrorMessage(error) });
+          }
+          return;
+        }
+      }
+
+      const indivReg = selectCompetitionIndividualRegistration(
+        registrations.individualRegistrations,
+        competition,
+      );
+      if (indivReg?.status === 'DISQUALIFIED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Participation disqualified',
+          message:
+            'Your participation in this competition is disqualified and cannot create or join a team.',
+        });
+        return;
+      }
+      if (indivReg?.status === 'REGISTERED') {
+        setLoadState({
+          status: 'ineligible',
+          title: 'Individual registration active',
+          message:
+            'You already have an active individual registration in this competition and cannot create a team.',
+        });
+        return;
+      }
+
+      setLoadState({
+        status: 'ready',
+        competition,
+        teamDetail: null,
+        evaluatedAtMs: Date.now(),
+      });
+    }
+
+    void runInitialLoad();
+    return () => {
+      cancelled = true;
+    };
+  }, [slug]);
+
+  const handleRetry = React.useCallback(() => {
+    setActionError(null);
+    setLoadState({ status: 'loading' });
+    void loadWorkspace();
+  }, [loadWorkspace]);
+
+  const handleCreateTeam = React.useCallback(async () => {
+    if (isCreating || loadState.status !== 'ready') return;
+
+    const trimmed = teamName.trim();
+    if (trimmed.length < MIN_TEAM_NAME_LENGTH) {
+      setActionError(`Team name must be at least ${MIN_TEAM_NAME_LENGTH} characters.`);
+      return;
+    }
+    if (trimmed.length > MAX_TEAM_NAME_LENGTH) {
+      setActionError(`Team name must not exceed ${MAX_TEAM_NAME_LENGTH} characters.`);
+      return;
+    }
+
+    setIsCreating(true);
+    setActionError(null);
+    setActionNotice(null);
+
+    try {
+      const created = await createCompetitionTeam(slug, { name: trimmed });
+      setTeamName('');
+      setActionNotice(`Team "${created.name}" created.`);
+      await loadWorkspace({ preserveNotice: true });
+    } catch (error) {
+      setActionError(getErrorMessage(error));
+    } finally {
+      setIsCreating(false);
+    }
+  }, [isCreating, loadState.status, loadWorkspace, slug, teamName]);
+
+  const detailHref = `/competitions/${encodeURIComponent(slug)}`;
+
+  if (loadState.status === 'loading') {
+    return (
+      <div className="space-y-6">
+        <Button variant="outline" size="sm" asChild>
+          <Link href={detailHref}>Back to competition</Link>
+        </Button>
+        <Card>
+          <CardHeader>
+            <LoadingIndicator showLabel label="Loading team workspace..." />
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-32 w-full" />
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (loadState.status === 'unavailable') {
+    return (
+      <div className="space-y-6">
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/competitions">Back to competitions</Link>
+        </Button>
+        <EmptyState
+          icon={<Trophy className="h-5 w-5" />}
+          title={loadState.title}
+          description={loadState.message}
+          action={
+            <Button variant="outline" asChild>
+              <Link href="/competitions">Browse competitions</Link>
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (loadState.status === 'ineligible') {
+    return (
+      <div className="space-y-6">
+        <Button variant="outline" size="sm" asChild>
+          <Link href={detailHref}>Back to competition</Link>
+        </Button>
+        <EmptyState
+          icon={<ShieldAlert className="h-5 w-5" />}
+          title={loadState.title}
+          description={loadState.message}
+          action={
+            <Button variant="outline" asChild>
+              <Link href={detailHref}>Return to competition details</Link>
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (loadState.status === 'error') {
+    return (
+      <div className="space-y-6">
+        <Button variant="outline" size="sm" asChild>
+          <Link href={detailHref}>Back to competition</Link>
+        </Button>
+        <ErrorState
+          title="Unable to load team workspace"
+          message={loadState.message}
+          onRetry={handleRetry}
+        />
+      </div>
+    );
+  }
+
+  const { competition, teamDetail, evaluatedAtMs } = loadState;
+  const regStartMs = new Date(competition.registrationStart).getTime();
+  const regEndMs = new Date(competition.registrationEnd).getTime();
+  const isRegistrationOpen =
+    !Number.isNaN(regStartMs) &&
+    !Number.isNaN(regEndMs) &&
+    evaluatedAtMs >= regStartMs &&
+    evaluatedAtMs < regEndMs;
+
+  const acceptedMembers =
+    teamDetail?.viewerAccess === 'MEMBER' ? (teamDetail.acceptedMembers ?? []) : [];
+  const pendingInvites =
+    teamDetail?.viewerAccess === 'MEMBER' ? (teamDetail.pendingInvites ?? []) : [];
+  const reservedCapacity = acceptedMembers.length + pendingInvites.length;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <Button variant="outline" size="sm" asChild>
+          <Link href={detailHref}>Back to competition</Link>
+        </Button>
+      </div>
+
+      <Card>
+        <CardHeader className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline">{competition.status}</Badge>
+            <Badge variant="outline">{competition.participationMode}</Badge>
+            <Badge variant="outline">
+              Team size {competition.minTeamSize}–{competition.maxTeamSize}
+            </Badge>
+          </div>
+          <CardTitle className="th-h1">{competition.title} — Team Workspace</CardTitle>
+          <CardDescription>
+            Registration closes: {formatUtcTimestamp(competition.registrationEnd)}
+          </CardDescription>
+        </CardHeader>
+      </Card>
+
+      {actionNotice ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{actionNotice}</span>
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-border bg-background px-4 py-3 text-sm text-foreground"
+        >
+          {actionError}
+        </div>
+      ) : null}
+
+      {teamDetail === null ? (
+        !isRegistrationOpen ? (
+          <EmptyState
+            icon={<Users className="h-5 w-5" />}
+            title="Team creation closed"
+            description={`New teams can only be created while registration is open (before ${formatUtcTimestamp(competition.registrationEnd)}).`}
+            action={
+              <Button variant="outline" asChild>
+                <Link href={detailHref}>Return to competition details</Link>
+              </Button>
+            }
+          />
+        ) : (
+          <Card>
+            <CardHeader>
+              <CardTitle className="th-h3">Create Competition Team</CardTitle>
+              <CardDescription>
+                Create a forming team and become its leader. Team size must be between{' '}
+                {competition.minTeamSize} and {competition.maxTeamSize} members to register.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="team-name" className="text-xs font-medium text-foreground">
+                  Team name (2–80 characters)
+                </label>
+                <Input
+                  id="team-name"
+                  value={teamName}
+                  maxLength={MAX_TEAM_NAME_LENGTH}
+                  disabled={isCreating}
+                  placeholder="Enter a team name"
+                  onChange={(event) => setTeamName(event.target.value)}
+                />
+              </div>
+              <Button type="button" disabled={isCreating} onClick={() => void handleCreateTeam()}>
+                {isCreating ? 'Creating Team...' : 'Create Team'}
+              </Button>
+            </CardContent>
+          </Card>
+        )
+      ) : teamDetail.viewerAccess === 'INVITED' ? (
+        <Card>
+          <CardHeader className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline">{teamDetail.team.status}</Badge>
+              <Badge variant="secondary">INVITED</Badge>
+            </div>
+            <CardTitle className="inline-flex items-center gap-2 th-h3">
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              {teamDetail.team.name}
+            </CardTitle>
+            <CardDescription>
+              You have a pending invitation to join this team. Full roster details are visible after
+              accepting.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {teamDetail.myInvitation ? (
+              <p className="text-xs text-muted-foreground">
+                Invited: {formatUtcTimestamp(teamDetail.myInvitation.invitedAt)}
+              </p>
+            ) : null}
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/competitions/registrations">Respond in My Registrations</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-6">
+          <Card>
+            <CardHeader className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={teamDetail.team.status === 'REGISTERED' ? 'default' : 'outline'}>
+                  {teamDetail.team.status}
+                </Badge>
+              </div>
+              <CardTitle className="th-h2">{teamDetail.team.name}</CardTitle>
+              <CardDescription>
+                Reserved capacity: {reservedCapacity} / {teamDetail.team.competition.maxTeamSize} (
+                {acceptedMembers.length} accepted, {pendingInvites.length} pending)
+              </CardDescription>
+            </CardHeader>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="th-h3">Accepted Roster</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {acceptedMembers.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No accepted members.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {acceptedMembers.map((member) => {
+                    const isLeader =
+                      member.userId === teamDetail.team.leaderId || member.role === 'LEADER';
+                    return (
+                      <li
+                        key={member.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm"
+                      >
+                        <span className="font-medium text-foreground">
+                          {formatMemberName(member)}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <Badge variant={isLeader ? 'default' : 'outline'}>
+                            {isLeader ? 'LEADER' : member.role}
+                          </Badge>
+                          <Badge variant="outline">{member.status}</Badge>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="th-h3">Pending Invitations</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {pendingInvites.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No pending invitations.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {pendingInvites.map((invite) => (
+                    <li
+                      key={invite.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm"
+                    >
+                      <div className="space-y-0.5">
+                        <p className="font-medium text-foreground">{formatMemberName(invite)}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Invited: {formatUtcTimestamp(invite.invitedAt)}
+                        </p>
+                      </div>
+                      <Badge variant="outline">{invite.status}</Badge>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TeamParticipationManager({ slug }: TeamParticipationManagerProps) {
+  return (
+    <AppShell>
+      <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
+        <RoleGuard roles={['TALENT']} permissions={['competition:participate']}>
+          <TeamParticipationContent slug={slug} />
+        </RoleGuard>
+      </main>
+    </AppShell>
+  );
+}

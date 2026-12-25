@@ -309,13 +309,22 @@ function MyRegistrationsContent() {
                           <Badge variant="outline">{membership.team.status}</Badge>
                         </div>
                       </div>
-                      <Button variant="outline" size="sm" asChild>
-                        <Link
-                          href={`/competitions/${encodeURIComponent(membership.team.competition.slug)}`}
-                        >
-                          View details
-                        </Link>
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" asChild>
+                          <Link
+                            href={`/competitions/${encodeURIComponent(membership.team.competition.slug)}/team`}
+                          >
+                            Manage Team
+                          </Link>
+                        </Button>
+                        <Button variant="outline" size="sm" asChild>
+                          <Link
+                            href={`/competitions/${encodeURIComponent(membership.team.competition.slug)}`}
+                          >
+                            View details
+                          </Link>
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>

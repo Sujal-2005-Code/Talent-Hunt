@@ -593,4 +593,42 @@ describe('Public Competition Detail & Registration (/competitions/[slug])', () =
     const manageLink = await screen.findByRole('link', { name: 'Manage Submission' });
     expect(manageLink).toHaveAttribute('href', '/competitions/winter-open/submission');
   });
+
+  it('links eligible TALENT users to the team workspace on TEAM competitions', async () => {
+    mockCompetitionDetailFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetitionDetails({
+                slug: 'team-open',
+                participationMode: 'TEAM',
+                minTeamSize: 2,
+                maxTeamSize: 4,
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { individualRegistrations: [], teamMemberships: [], incomingTeamInvitations: [] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <PublicCompetitionDetailView slug="team-open" />
+      </AuthProvider>,
+    );
+
+    const teamLink = await screen.findByRole('link', { name: 'Manage Team' });
+    expect(teamLink).toHaveAttribute('href', '/competitions/team-open/team');
+  });
 });

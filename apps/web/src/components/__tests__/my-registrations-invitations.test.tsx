@@ -208,7 +208,24 @@ describe('My Registrations & Incoming Team Invitations (/competitions/registrati
                   },
                 },
               ],
-              teamMemberships: [],
+              teamMemberships: [
+                {
+                  id: 'tm_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-20T10:00:00.000Z',
+                  team: {
+                    id: 'team_my_1',
+                    name: 'My Existing Team',
+                    status: 'FORMING',
+                    competition: {
+                      id: 'comp_team_existing',
+                      slug: 'team-cup',
+                      title: 'Team Cup',
+                    },
+                  },
+                },
+              ],
               incomingTeamInvitations: currentInvitations,
             },
           }),
@@ -230,6 +247,10 @@ describe('My Registrations & Incoming Team Invitations (/competitions/registrati
     expect(screen.getByText('Expired Squad')).toBeInTheDocument();
     expect(screen.getByText('Expired')).toBeInTheDocument();
     expect(screen.getByText('Solo Cup')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Manage Team' })).toHaveAttribute(
+      'href',
+      '/competitions/team-cup/team',
+    );
     expect(screen.getByRole('link', { name: 'Winter Team Open' })).toHaveAttribute(
       'href',
       '/competitions/winter-team-open',
