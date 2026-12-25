@@ -9,6 +9,14 @@ import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { Input } from '@/components/ui/input';
@@ -29,7 +37,9 @@ import {
   createCompetitionTeam,
   getCompetitionTeamDetails,
   inviteCompetitionTeamMember,
+  registerCompetitionTeam,
   revokeCompetitionTeamInvite,
+  withdrawCompetitionTeam,
 } from '@/lib/competitions-teams-api';
 import { ApiError, getErrorMessage } from '@/lib/errors';
 
@@ -40,6 +50,7 @@ export interface TeamParticipationManagerProps {
 const MIN_TEAM_NAME_LENGTH = 2;
 const MAX_TEAM_NAME_LENGTH = 80;
 const USERNAME_REGEX = /^[a-z0-9_]{3,30}$/;
+const MAX_WITHDRAWAL_REASON_LENGTH = 300;
 
 type LoadState =
   | { status: 'loading' }
@@ -114,6 +125,10 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
   const [inviteUsername, setInviteUsername] = React.useState('');
   const [isInviting, setIsInviting] = React.useState(false);
   const [revokingMemberId, setRevokingMemberId] = React.useState<string | null>(null);
+  const [isRegisteringTeam, setIsRegisteringTeam] = React.useState(false);
+  const [isWithdrawingTeam, setIsWithdrawingTeam] = React.useState(false);
+  const [withdrawConfirmOpen, setWithdrawConfirmOpen] = React.useState(false);
+  const [withdrawReason, setWithdrawReason] = React.useState('');
   const [actionNotice, setActionNotice] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
@@ -426,6 +441,94 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
     [isInviting, loadState, loadWorkspace, revokingMemberId, slug],
   );
 
+  const handleRegisterTeam = React.useCallback(async () => {
+    if (
+      isInviting ||
+      revokingMemberId !== null ||
+      isRegisteringTeam ||
+      isWithdrawingTeam ||
+      loadState.status !== 'ready' ||
+      !loadState.teamDetail ||
+      loadState.teamDetail.viewerAccess !== 'MEMBER'
+    ) {
+      return;
+    }
+
+    setIsRegisteringTeam(true);
+    setActionError(null);
+    setActionNotice(null);
+
+    try {
+      const result = await registerCompetitionTeam(slug, loadState.teamDetail.team.id);
+      setActionNotice(`Team "${result.team.name}" is now registered for this competition.`);
+      await loadWorkspace({ preserveNotice: true });
+    } catch (error) {
+      setActionError(getErrorMessage(error));
+      await loadWorkspace({ preserveNotice: true });
+    } finally {
+      setIsRegisteringTeam(false);
+    }
+  }, [
+    isInviting,
+    isRegisteringTeam,
+    isWithdrawingTeam,
+    loadState,
+    loadWorkspace,
+    revokingMemberId,
+    slug,
+  ]);
+
+  const handleConfirmWithdrawTeam = React.useCallback(async () => {
+    if (
+      isInviting ||
+      revokingMemberId !== null ||
+      isRegisteringTeam ||
+      isWithdrawingTeam ||
+      loadState.status !== 'ready' ||
+      !loadState.teamDetail ||
+      loadState.teamDetail.viewerAccess !== 'MEMBER'
+    ) {
+      return;
+    }
+
+    const trimmedReason = withdrawReason.trim();
+    if (trimmedReason.length > MAX_WITHDRAWAL_REASON_LENGTH) {
+      setActionError(
+        `Withdrawal reason must not exceed ${MAX_WITHDRAWAL_REASON_LENGTH} characters.`,
+      );
+      return;
+    }
+
+    setIsWithdrawingTeam(true);
+    setActionError(null);
+    setActionNotice(null);
+
+    try {
+      const result = await withdrawCompetitionTeam(slug, loadState.teamDetail.team.id, {
+        reason: trimmedReason || undefined,
+      });
+      setWithdrawReason('');
+      setWithdrawConfirmOpen(false);
+      setActionNotice(`Team "${result.team.name}" has been withdrawn.`);
+      await loadWorkspace({ preserveNotice: true });
+    } catch (error) {
+      setWithdrawConfirmOpen(false);
+      setActionError(getErrorMessage(error));
+      await loadWorkspace({ preserveNotice: true });
+    } finally {
+      setIsWithdrawingTeam(false);
+    }
+  }, [
+    isInviting,
+    isRegisteringTeam,
+    isWithdrawingTeam,
+    loadState,
+    loadWorkspace,
+    revokingMemberId,
+    slug,
+    withdrawReason,
+  ]);
+
   const detailHref = `/competitions/${encodeURIComponent(slug)}`;
 
   if (loadState.status === 'loading') {
@@ -524,7 +627,27 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
     isLeader && teamDetail?.team.status === 'FORMING' && isRegistrationOpen;
   const isRosterFull =
     teamDetail !== null && reservedCapacity >= teamDetail.team.competition.maxTeamSize;
-  const isInviteMutationBusy = isInviting || revokingMemberId !== null;
+  const isInviteMutationBusy =
+    isInviting || revokingMemberId !== null || isRegisteringTeam || isWithdrawingTeam;
+  const isTeamActionBusy = isInviteMutationBusy;
+
+  let registerUnavailableReason: string | null = null;
+  if (teamDetail?.viewerAccess === 'MEMBER' && teamDetail.team.status === 'FORMING') {
+    if (!isRegistrationOpen) {
+      registerUnavailableReason = 'Registration window is closed.';
+    } else if (acceptedMembers.length < teamDetail.team.competition.minTeamSize) {
+      registerUnavailableReason = `At least ${teamDetail.team.competition.minTeamSize} accepted members are required to register (pending invitations do not count).`;
+    } else if (acceptedMembers.length > teamDetail.team.competition.maxTeamSize) {
+      registerUnavailableReason = `Accepted member count exceeds maximum team size (${teamDetail.team.competition.maxTeamSize}).`;
+    }
+  }
+  const canRegisterTeam =
+    isLeader && teamDetail?.team.status === 'FORMING' && registerUnavailableReason === null;
+  const canWithdrawTeam =
+    isLeader &&
+    teamDetail?.team.status === 'REGISTERED' &&
+    !Number.isNaN(regEndMs) &&
+    evaluatedAtMs < regEndMs;
 
   return (
     <div className="space-y-6">
@@ -654,6 +777,62 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
             </CardHeader>
           </Card>
 
+          {isLeader ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="th-h3">Team Registration</CardTitle>
+                <CardDescription>
+                  Minimum {teamDetail.team.competition.minTeamSize} accepted members required to
+                  register.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {teamDetail.team.status === 'FORMING' ? (
+                  <>
+                    {registerUnavailableReason ? (
+                      <p className="text-xs text-muted-foreground">{registerUnavailableReason}</p>
+                    ) : null}
+                    <Button
+                      type="button"
+                      disabled={!canRegisterTeam || isTeamActionBusy}
+                      onClick={() => void handleRegisterTeam()}
+                    >
+                      {isRegisteringTeam ? 'Registering Team...' : 'Register Team'}
+                    </Button>
+                  </>
+                ) : teamDetail.team.status === 'REGISTERED' ? (
+                  <>
+                    <p className="text-sm text-foreground">
+                      Your team is registered
+                      {teamDetail.team.registeredAt
+                        ? ` (${formatUtcTimestamp(teamDetail.team.registeredAt)})`
+                        : ''}
+                      .
+                    </p>
+                    {canWithdrawTeam ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isTeamActionBusy}
+                        onClick={() => setWithdrawConfirmOpen(true)}
+                      >
+                        Withdraw Team
+                      </Button>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Withdrawal is closed after the registration deadline.
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    This team has been withdrawn and cannot register again.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          ) : null}
+
           <Card>
             <CardHeader>
               <CardTitle className="th-h3">Accepted Roster</CardTitle>
@@ -769,6 +948,51 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
           </Card>
         </div>
       )}
+
+      <Dialog
+        open={withdrawConfirmOpen}
+        onOpenChange={(open) => !isWithdrawingTeam && setWithdrawConfirmOpen(open)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Team Withdrawal</DialogTitle>
+            <DialogDescription>
+              Withdrawing removes your team from this competition. A withdrawn team cannot register
+              again.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <label htmlFor="team-withdraw-reason" className="text-xs font-medium text-foreground">
+              Withdrawal reason (optional, max 300 characters)
+            </label>
+            <Input
+              id="team-withdraw-reason"
+              value={withdrawReason}
+              maxLength={MAX_WITHDRAWAL_REASON_LENGTH}
+              disabled={isWithdrawingTeam}
+              placeholder="Optional reason for withdrawing..."
+              onChange={(event) => setWithdrawReason(event.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isWithdrawingTeam}
+              onClick={() => setWithdrawConfirmOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isWithdrawingTeam}
+              onClick={() => void handleConfirmWithdrawTeam()}
+            >
+              {isWithdrawingTeam ? 'Withdrawing...' : 'Confirm Withdrawal'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -49,6 +49,17 @@ export interface CompetitionTeamDetailResponse {
   myInvitation?: CompetitionTeamMemberResponse;
 }
 
+export interface TeamRegistrationResponse {
+  id: string;
+  competitionId: string;
+  teamId: string;
+  registrationType: 'TEAM';
+  status: 'REGISTERED' | 'WITHDRAWN' | 'DISQUALIFIED';
+  registeredAt: string;
+  withdrawnAt: string | null;
+  withdrawalReason: string | null;
+}
+
 interface ApiSuccessEnvelope<T> {
   success: true;
   data: T;
@@ -109,4 +120,45 @@ export async function revokeCompetitionTeamInvite(
     },
   );
   return response.data.member;
+}
+
+export async function registerCompetitionTeam(
+  slug: string,
+  teamId: string,
+): Promise<{
+  team: CompetitionTeamSummaryResponse;
+  registration: TeamRegistrationResponse;
+}> {
+  const response = await apiFetch<
+    ApiSuccessEnvelope<{
+      team: CompetitionTeamSummaryResponse;
+      registration: TeamRegistrationResponse;
+    }>
+  >(`/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/register`, {
+    method: 'POST',
+    body: {},
+  });
+  return response.data;
+}
+
+export async function withdrawCompetitionTeam(
+  slug: string,
+  teamId: string,
+  input?: { reason?: string },
+): Promise<{
+  team: CompetitionTeamSummaryResponse;
+  registration: TeamRegistrationResponse;
+}> {
+  const trimmedReason = input?.reason?.trim();
+  const body = trimmedReason && trimmedReason.length > 0 ? { reason: trimmedReason } : {};
+  const response = await apiFetch<
+    ApiSuccessEnvelope<{
+      team: CompetitionTeamSummaryResponse;
+      registration: TeamRegistrationResponse;
+    }>
+  >(`/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/withdraw`, {
+    method: 'POST',
+    body,
+  });
+  return response.data;
 }

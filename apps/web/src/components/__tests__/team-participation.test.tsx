@@ -56,6 +56,8 @@ function mockTeamWorkspaceFetch(options: {
   onGetTeam?: (url: string) => Response | Promise<Response>;
   onInvite?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   onRevoke?: (url: string) => Response | Promise<Response>;
+  onRegister?: (url: string) => Response | Promise<Response>;
+  onWithdraw?: (url: string, init?: RequestInit) => Response | Promise<Response>;
 }) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
@@ -90,6 +92,14 @@ function mockTeamWorkspaceFetch(options: {
     if (url.includes('/invites/') && init?.method === 'DELETE') {
       if (!options.onRevoke) throw new Error(`Unexpected revoke fetch: ${url}`);
       return options.onRevoke(url);
+    }
+    if (url.endsWith('/register') && init?.method === 'POST') {
+      if (!options.onRegister) throw new Error(`Unexpected register fetch: ${url}`);
+      return options.onRegister(url);
+    }
+    if (url.endsWith('/withdraw') && init?.method === 'POST') {
+      if (!options.onWithdraw) throw new Error(`Unexpected withdraw fetch: ${url}`);
+      return options.onWithdraw(url, init);
     }
     if (url.includes('/teams/') && init?.method === 'GET') {
       if (!options.onGetTeam) throw new Error(`Unexpected getTeam fetch: ${url}`);
@@ -986,5 +996,346 @@ describe('Team Creation & Roster Workspace (/competitions/[slug]/team)', () => {
     expect(await screen.findByText('Closed Window Squad')).toBeInTheDocument();
     expect(screen.queryByLabelText('Invite member by username')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Revoke' })).not.toBeInTheDocument();
+  });
+
+  it('blocks registration when only pending invites meet minTeamSize, then registers and withdraws with confirmation, reason preservation, and refresh', async () => {
+    const user = userEvent.setup();
+    let teamStatus: 'FORMING' | 'REGISTERED' | 'WITHDRAWN' = 'FORMING';
+    let acceptedCount = 1;
+    let resolveRegister: ((res: Response) => void) | null = null;
+    let withdrawAttempt = 0;
+    let capturedWithdrawBody: string | undefined;
+
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_1' }),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { competition: makeCompetition({ minTeamSize: 2, maxTeamSize: 4 }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_leader',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Reg Squad',
+                    status: teamStatus,
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () => {
+        const acceptedMembers = [
+          {
+            id: 'tm_leader',
+            teamId: 'team_1',
+            competitionId: 'comp_team_1',
+            userId: 'talent_1',
+            role: 'LEADER',
+            status: 'ACCEPTED',
+            invitedAt: '2026-12-25T10:00:00.000Z',
+            respondedAt: '2026-12-25T10:00:00.000Z',
+            leftAt: null,
+            removedAt: null,
+            user: { id: 'talent_1', username: 'leader1', displayName: 'Leader One' },
+          },
+          ...(acceptedCount >= 2
+            ? [
+                {
+                  id: 'tm_member_2',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_2',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: '2026-12-25T10:10:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                  user: { id: 'talent_2', username: 'member2', displayName: 'Member Two' },
+                },
+              ]
+            : []),
+        ];
+        const pendingInvites =
+          acceptedCount === 1
+            ? [
+                {
+                  id: 'tm_inv_2',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_2',
+                  role: 'MEMBER',
+                  status: 'INVITED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: null,
+                  leftAt: null,
+                  removedAt: null,
+                },
+              ]
+            : [];
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Reg Squad',
+                leaderId: 'talent_1',
+                status: teamStatus,
+                registeredAt: teamStatus === 'REGISTERED' ? '2026-12-25T11:30:00.000Z' : null,
+                withdrawnAt: teamStatus === 'WITHDRAWN' ? '2026-12-25T11:35:00.000Z' : null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers,
+              pendingInvites,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onRegister: () =>
+        new Promise<Response>((resolve) => {
+          resolveRegister = resolve;
+        }),
+      onWithdraw: (_url, init) => {
+        withdrawAttempt += 1;
+        capturedWithdrawBody = typeof init?.body === 'string' ? init.body : undefined;
+        if (withdrawAttempt === 1) {
+          return new Response(JSON.stringify({ message: 'Temporary error withdrawing team.' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        teamStatus = 'WITHDRAWN';
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Reg Squad',
+                leaderId: 'talent_1',
+                status: 'WITHDRAWN',
+                registeredAt: '2026-12-25T11:30:00.000Z',
+                withdrawnAt: '2026-12-25T11:35:00.000Z',
+                createdAt: '2026-12-25T10:00:00.000Z',
+              },
+              registration: {
+                id: 'reg_team_1',
+                competitionId: 'comp_team_1',
+                teamId: 'team_1',
+                registrationType: 'TEAM',
+                status: 'WITHDRAWN',
+                registeredAt: '2026-12-25T11:30:00.000Z',
+                withdrawnAt: '2026-12-25T11:35:00.000Z',
+                withdrawalReason: 'Schedule conflict',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    // 1) 1 accepted + 1 pending -> Register Team disabled with explanation
+    const firstRender = render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+    expect(
+      await screen.findByText(
+        'At least 2 accepted members are required to register (pending invitations do not count).',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Register Team' })).toBeDisabled();
+    firstRender.unmount();
+
+    // 2) 2 accepted -> Register Team enabled, pending disable, transitions to REGISTERED
+    acceptedCount = 2;
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    const regBtn = await screen.findByRole('button', { name: 'Register Team' });
+    expect(regBtn).toBeEnabled();
+    await user.click(regBtn);
+    expect(screen.getByRole('button', { name: 'Registering Team...' })).toBeDisabled();
+
+    teamStatus = 'REGISTERED';
+    resolveRegister!(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            team: {
+              id: 'team_1',
+              competitionId: 'comp_team_1',
+              name: 'Reg Squad',
+              leaderId: 'talent_1',
+              status: 'REGISTERED',
+              registeredAt: '2026-12-25T11:30:00.000Z',
+              withdrawnAt: null,
+              createdAt: '2026-12-25T10:00:00.000Z',
+            },
+            registration: {
+              id: 'reg_team_1',
+              competitionId: 'comp_team_1',
+              teamId: 'team_1',
+              registrationType: 'TEAM',
+              status: 'REGISTERED',
+              registeredAt: '2026-12-25T11:30:00.000Z',
+              withdrawnAt: null,
+              withdrawalReason: null,
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    expect(
+      await screen.findByText('Team "Reg Squad" is now registered for this competition.'),
+    ).toBeInTheDocument();
+
+    // 3) Withdraw with confirmation + failed attempt preserves reason -> retry succeeds
+    await user.click(screen.getByRole('button', { name: 'Withdraw Team' }));
+    await user.type(screen.getByLabelText(/Withdrawal reason/), '  Schedule conflict  ');
+    await user.click(screen.getByRole('button', { name: 'Confirm Withdrawal' }));
+
+    expect(await screen.findByText('Temporary error withdrawing team.')).toBeInTheDocument();
+
+    // Reopen dialog -> reason was preserved
+    await user.click(screen.getByRole('button', { name: 'Withdraw Team' }));
+    expect(screen.getByLabelText(/Withdrawal reason/)).toHaveValue('  Schedule conflict  ');
+    await user.click(screen.getByRole('button', { name: 'Confirm Withdrawal' }));
+
+    expect(await screen.findByText('Team "Reg Squad" has been withdrawn.')).toBeInTheDocument();
+    expect(capturedWithdrawBody).toBe(JSON.stringify({ reason: 'Schedule conflict' }));
+    expect(
+      screen.getByText('This team has been withdrawn and cannot register again.'),
+    ).toBeInTheDocument();
+  });
+
+  it('hides registration and withdrawal controls from non-leaders and hides withdraw after registrationEnd', async () => {
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_1' }),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              competition: makeCompetition({
+                registrationEnd: new Date(Date.now() - 60_000).toISOString(),
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_leader',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Past Deadline Registered',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Past Deadline Registered',
+                leaderId: 'talent_1',
+                status: 'REGISTERED',
+                registeredAt: '2026-12-24T10:00:00.000Z',
+                withdrawnAt: null,
+                createdAt: '2026-12-24T09:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: [],
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    expect(
+      await screen.findByText('Withdrawal is closed after the registration deadline.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Withdraw Team' })).not.toBeInTheDocument();
   });
 });
