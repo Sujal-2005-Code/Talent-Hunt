@@ -102,6 +102,31 @@ export interface SubmissionAssignmentMutationResponse {
   meetsMinimumJudges: boolean;
 }
 
+export interface AdminSubmissionJudgeAssignmentItem {
+  id: string;
+  competitionId: string;
+  submissionId: string;
+  competitionJudgeId: string;
+  judgeUserId: string;
+  judgeFullName: string;
+  judgeEmail: string;
+  status: SubmissionJudgeAssignmentStatus;
+  assignedById: string | null;
+  removedAt: string | null;
+  removedById: string | null;
+  removedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListSubmissionJudgeAssignmentsResponse {
+  submissionId: string;
+  assignments: AdminSubmissionJudgeAssignmentItem[];
+  activeJudgeCount: number;
+  minimumRequiredJudges: number;
+  meetsMinimumJudges: boolean;
+}
+
 export interface JudgeConflictDeclarationResponse {
   id: string;
   competitionId: string;
@@ -440,6 +465,94 @@ export class CompetitionsJudgingService {
         total,
         totalPages: total === 0 ? 0 : Math.ceil(total / limit),
       },
+    };
+  }
+
+  async listSubmissionJudgeAssignments(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawSubmissionId: string,
+  ): Promise<ListSubmissionJudgeAssignmentsResponse> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+
+    const competition = await this.prisma.competition.findUnique({
+      where: { id: competitionId },
+      select: { id: true, createdById: true },
+    });
+
+    if (!competition) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    this.assertCanManageCompetition(authUser, competition.createdById);
+
+    const submission = await this.prisma.competitionSubmission.findUnique({
+      where: { id: submissionId },
+      select: { id: true, competitionId: true },
+    });
+
+    if (!submission || submission.competitionId !== competition.id) {
+      throw new NotFoundException('Submission not found.');
+    }
+
+    const records = await this.prisma.submissionJudgeAssignment.findMany({
+      where: {
+        competitionId: competition.id,
+        submissionId: submission.id,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        competitionId: true,
+        submissionId: true,
+        competitionJudgeId: true,
+        status: true,
+        assignedById: true,
+        removedAt: true,
+        removedById: true,
+        removedReason: true,
+        createdAt: true,
+        updatedAt: true,
+        competitionJudge: {
+          select: {
+            userId: true,
+            user: {
+              select: {
+                fullName: true,
+                email: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const activeJudgeCount = records.filter((item) =>
+      ACTIVE_ASSIGNMENT_STATUSES.includes(item.status),
+    ).length;
+
+    return {
+      submissionId: submission.id,
+      assignments: records.map((item) => ({
+        id: item.id,
+        competitionId: item.competitionId,
+        submissionId: item.submissionId,
+        competitionJudgeId: item.competitionJudgeId,
+        judgeUserId: item.competitionJudge.userId,
+        judgeFullName: item.competitionJudge.user.fullName,
+        judgeEmail: item.competitionJudge.user.email,
+        status: item.status,
+        assignedById: item.assignedById,
+        removedAt: item.removedAt ? item.removedAt.toISOString() : null,
+        removedById: item.removedById,
+        removedReason: item.removedReason,
+        createdAt: item.createdAt.toISOString(),
+        updatedAt: item.updatedAt.toISOString(),
+      })),
+      activeJudgeCount,
+      minimumRequiredJudges: MINIMUM_JUDGES_PER_SUBMISSION,
+      meetsMinimumJudges: activeJudgeCount >= MINIMUM_JUDGES_PER_SUBMISSION,
     };
   }
 

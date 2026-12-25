@@ -28,6 +28,7 @@ import {
   CompetitionsJudgingService,
   type JudgeConflictDeclarationResponse,
   type ListEligibleJudgesResponse,
+  type ListSubmissionJudgeAssignmentsResponse,
   type SubmissionAssignmentMutationResponse,
 } from './competitions-judging.service';
 import {
@@ -296,6 +297,21 @@ export class CompetitionsAdminController {
       competitionId,
       judgeUserId,
       dto ?? {},
+    );
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/submissions/:submissionId/judges')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listSubmissionJudges(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('submissionId') submissionId: string,
+  ): Promise<ApiSuccessResponse<ListSubmissionJudgeAssignmentsResponse>> {
+    const data = await this.judgingService.listSubmissionJudgeAssignments(
+      user,
+      competitionId,
+      submissionId,
     );
     return createSuccessResponse(data);
   }
