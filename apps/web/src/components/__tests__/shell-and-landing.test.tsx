@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import HomePage from '@/app/page';
 import { AuthProvider, type AuthUser } from '@/components/auth/auth-provider';
+import { AdminCompetitionsView } from '@/components/competitions/admin-competitions-view';
+import { PublicCompetitionsView } from '@/components/competitions/public-competitions-view';
 import { AppShell } from '@/components/layout/app-shell';
 import { Footer } from '@/components/layout/footer';
 import { MobileNav } from '@/components/layout/mobile-nav';
@@ -242,5 +244,69 @@ describe('Admin Navigation Visibility', () => {
       unmount();
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe('Competition Page Shell Deduplication', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders only one navbar and one footer when competition pages are wrapped in AppShell', () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              id: 'admin_1',
+              fullName: 'Admin User',
+              email: 'admin@talenthunt.test',
+              role: 'ADMIN',
+              roles: ['ADMIN'],
+              permissions: ['admin:access', 'competition:manage'],
+              onboardingComplete: true,
+              status: 'ACTIVE',
+              createdAt: '2026-12-01T00:00:00.000Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            competitions: [],
+            pagination: { page: 1, limit: 20, total: 0, totalPages: 0 },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const { unmount } = render(
+      <AuthProvider>
+        <AppShell>
+          <AdminCompetitionsView />
+        </AppShell>
+      </AuthProvider>,
+    );
+
+    expect(screen.getAllByRole('banner')).toHaveLength(1);
+    expect(screen.getAllByRole('contentinfo')).toHaveLength(1);
+    unmount();
+
+    render(
+      <AuthProvider>
+        <AppShell>
+          <PublicCompetitionsView />
+        </AppShell>
+      </AuthProvider>,
+    );
+
+    expect(screen.getAllByRole('banner')).toHaveLength(1);
+    expect(screen.getAllByRole('contentinfo')).toHaveLength(1);
   });
 });

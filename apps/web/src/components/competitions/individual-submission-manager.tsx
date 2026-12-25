@@ -4,7 +4,6 @@ import * as React from 'react';
 import Link from 'next/link';
 import { CheckCircle2, FileText, Lock, ShieldAlert, Trash2, Trophy, Upload, X } from 'lucide-react';
 import { RoleGuard } from '@/components/auth/role-guard';
-import { AppShell } from '@/components/layout/app-shell';
 import { TalentMedia } from '@/components/media/talent-media';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1569,12 +1568,10 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
 
 export function IndividualSubmissionManager({ slug }: IndividualSubmissionManagerProps) {
   return (
-    <AppShell>
-      <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
-        <RoleGuard roles={['TALENT']} permissions={['competition:participate']}>
-          <IndividualSubmissionContent slug={slug} />
-        </RoleGuard>
-      </main>
-    </AppShell>
+    <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
+      <RoleGuard roles={['TALENT']} permissions={['competition:participate']}>
+        <IndividualSubmissionContent slug={slug} />
+      </RoleGuard>
+    </main>
   );
 }

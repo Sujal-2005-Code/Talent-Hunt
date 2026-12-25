@@ -4,7 +4,6 @@ import * as React from 'react';
 import Link from 'next/link';
 import { CheckCircle2, ShieldAlert, UserMinus, UserPlus, Users } from 'lucide-react';
 import { RoleGuard } from '@/components/auth/role-guard';
-import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -794,15 +793,13 @@ export function AdminSubmissionJudgesManager({
   submissionId,
 }: AdminSubmissionJudgesManagerProps) {
   return (
-    <AppShell>
-      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-        <RoleGuard
-          roles={['ADMIN', 'SUPER_ADMIN']}
-          permissions={['admin:access', 'competition:manage']}
-        >
-          <AdminSubmissionJudgesContent competitionId={competitionId} submissionId={submissionId} />
-        </RoleGuard>
-      </main>
-    </AppShell>
+    <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+      <RoleGuard
+        roles={['ADMIN', 'SUPER_ADMIN']}
+        permissions={['admin:access', 'competition:manage']}
+      >
+        <AdminSubmissionJudgesContent competitionId={competitionId} submissionId={submissionId} />
+      </RoleGuard>
+    </main>
   );
 }

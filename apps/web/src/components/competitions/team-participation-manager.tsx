@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { CheckCircle2, Mail, ShieldAlert, Trophy, Users } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
 import { RoleGuard } from '@/components/auth/role-guard';
-import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -1349,12 +1348,10 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
 
 export function TeamParticipationManager({ slug }: TeamParticipationManagerProps) {
   return (
-    <AppShell>
-      <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
-        <RoleGuard roles={['TALENT']} permissions={['competition:participate']}>
-          <TeamParticipationContent slug={slug} />
-        </RoleGuard>
-      </main>
-    </AppShell>
+    <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
+      <RoleGuard roles={['TALENT']} permissions={['competition:participate']}>
+        <TeamParticipationContent slug={slug} />
+      </RoleGuard>
+    </main>
   );
 }

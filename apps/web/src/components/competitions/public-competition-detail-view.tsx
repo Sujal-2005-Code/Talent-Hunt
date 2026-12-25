@@ -4,7 +4,6 @@ import * as React from 'react';
 import Link from 'next/link';
 import { Calendar, CheckCircle2, Lock, Trophy, Users } from 'lucide-react';
 import { useAuth } from '@/components/auth/auth-provider';
-import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -222,355 +221,347 @@ export function PublicCompetitionDetailView({ slug }: PublicCompetitionDetailVie
     registrationState.status === 'ready' ? registrationState.registration : null;
 
   return (
-    <AppShell>
-      <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
-        <div className="space-y-6">
-          <div>
-            <Button variant="outline" size="sm" asChild>
-              <Link href="/competitions">Back to competitions</Link>
-            </Button>
-          </div>
+    <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
+      <div className="space-y-6">
+        <div>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/competitions">Back to competitions</Link>
+          </Button>
+        </div>
 
-          {detailState.status === 'loading' ? (
+        {detailState.status === 'loading' ? (
+          <Card>
+            <CardHeader>
+              <LoadingIndicator showLabel label="Loading competition details..." />
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-32 w-full" />
+            </CardContent>
+          </Card>
+        ) : null}
+
+        {detailState.status === 'not_found' ? (
+          <EmptyState
+            icon={<Trophy className="h-5 w-5" />}
+            title="Competition not found"
+            description="This competition could not be found or is not publicly available."
+            action={
+              <Button variant="outline" asChild>
+                <Link href="/competitions">Browse competitions</Link>
+              </Button>
+            }
+          />
+        ) : null}
+
+        {detailState.status === 'error' ? (
+          <ErrorState
+            title="Unable to load competition"
+            message={detailState.message}
+            onRetry={handleRetry}
+          />
+        ) : null}
+
+        {competition ? (
+          <>
             <Card>
-              <CardHeader>
-                <LoadingIndicator showLabel label="Loading competition details..." />
+              <CardHeader className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={competition.status === 'COMPLETED' ? 'default' : 'outline'}>
+                    {competition.status}
+                  </Badge>
+                  <Badge variant="outline">{competition.participationMode}</Badge>
+                  {competition.status === 'PUBLISHED' ? (
+                    <Badge variant="outline">{competition.phase}</Badge>
+                  ) : null}
+                  {competition.category ? (
+                    <Badge variant="secondary">{competition.category.name}</Badge>
+                  ) : null}
+                </div>
+                <CardTitle className="th-h1">{competition.title}</CardTitle>
+                <CardDescription>{competition.description}</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
-                <Skeleton className="h-24 w-full" />
-                <Skeleton className="h-32 w-full" />
+              <CardContent className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                    {competition.participationMode === 'TEAM'
+                      ? `Team size: ${competition.minTeamSize}–${competition.maxTeamSize}`
+                      : 'Individual participation'}
+                  </span>
+                  {competition.maxParticipants !== null ? (
+                    <span>Capacity: {competition.maxParticipants}</span>
+                  ) : null}
+                </div>
+                {competition.status === 'COMPLETED' ? (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href={`/competitions/${encodeURIComponent(competition.slug)}/results`}>
+                      View results
+                    </Link>
+                  </Button>
+                ) : null}
               </CardContent>
             </Card>
-          ) : null}
 
-          {detailState.status === 'not_found' ? (
-            <EmptyState
-              icon={<Trophy className="h-5 w-5" />}
-              title="Competition not found"
-              description="This competition could not be found or is not publicly available."
-              action={
-                <Button variant="outline" asChild>
-                  <Link href="/competitions">Browse competitions</Link>
-                </Button>
-              }
-            />
-          ) : null}
-
-          {detailState.status === 'error' ? (
-            <ErrorState
-              title="Unable to load competition"
-              message={detailState.message}
-              onRetry={handleRetry}
-            />
-          ) : null}
-
-          {competition ? (
-            <>
+            <div className="grid gap-6 md:grid-cols-2">
               <Card>
-                <CardHeader className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={competition.status === 'COMPLETED' ? 'default' : 'outline'}>
-                      {competition.status}
-                    </Badge>
-                    <Badge variant="outline">{competition.participationMode}</Badge>
-                    {competition.status === 'PUBLISHED' ? (
-                      <Badge variant="outline">{competition.phase}</Badge>
-                    ) : null}
-                    {competition.category ? (
-                      <Badge variant="secondary">{competition.category.name}</Badge>
-                    ) : null}
-                  </div>
-                  <CardTitle className="th-h1">{competition.title}</CardTitle>
-                  <CardDescription>{competition.description}</CardDescription>
+                <CardHeader>
+                  <CardTitle className="th-h3">Competition Rules</CardTitle>
                 </CardHeader>
-                <CardContent className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
-                  <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                      {competition.participationMode === 'TEAM'
-                        ? `Team size: ${competition.minTeamSize}–${competition.maxTeamSize}`
-                        : 'Individual participation'}
-                    </span>
-                    {competition.maxParticipants !== null ? (
-                      <span>Capacity: {competition.maxParticipants}</span>
-                    ) : null}
-                  </div>
-                  {competition.status === 'COMPLETED' ? (
-                    <Button variant="outline" size="sm" asChild>
-                      <Link href={`/competitions/${encodeURIComponent(competition.slug)}/results`}>
-                        View results
-                      </Link>
-                    </Button>
+                <CardContent className="space-y-4">
+                  <p className="whitespace-pre-line text-sm text-foreground">{competition.rules}</p>
+                  {competition.eligibleSkills.length > 0 ? (
+                    <div className="space-y-2 border-t border-border pt-4">
+                      <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                        Eligible Skills
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {competition.eligibleSkills.map((skill) => (
+                          <Badge key={skill.id} variant="outline">
+                            {skill.name}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
                   ) : null}
                 </CardContent>
               </Card>
-
-              <div className="grid gap-6 md:grid-cols-2">
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="th-h3">Competition Rules</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <p className="whitespace-pre-line text-sm text-foreground">
-                      {competition.rules}
-                    </p>
-                    {competition.eligibleSkills.length > 0 ? (
-                      <div className="space-y-2 border-t border-border pt-4">
-                        <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                          Eligible Skills
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          {competition.eligibleSkills.map((skill) => (
-                            <Badge key={skill.id} variant="outline">
-                              {skill.name}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </CardContent>
-                </Card>
-
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="inline-flex items-center gap-2 th-h3">
-                      <Calendar className="h-4 w-4" aria-hidden="true" />
-                      Timeline
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <dl className="space-y-2 text-sm">
-                      <div className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">Registration opens</dt>
-                        <dd className="font-mono text-xs text-foreground">
-                          {formatUtcTimestamp(competition.registrationStart)}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">Registration closes</dt>
-                        <dd className="font-mono text-xs text-foreground">
-                          {formatUtcTimestamp(competition.registrationEnd)}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">Competition starts</dt>
-                        <dd className="font-mono text-xs text-foreground">
-                          {formatUtcTimestamp(competition.competitionStart)}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">Submissions close</dt>
-                        <dd className="font-mono text-xs text-foreground">
-                          {formatUtcTimestamp(competition.submissionEnd)}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">Judging starts</dt>
-                        <dd className="font-mono text-xs text-foreground">
-                          {formatUtcTimestamp(competition.judgingStart)}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">Judging ends</dt>
-                        <dd className="font-mono text-xs text-foreground">
-                          {formatUtcTimestamp(competition.judgingEnd)}
-                        </dd>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <dt className="text-muted-foreground">Competition ends</dt>
-                        <dd className="font-mono text-xs text-foreground">
-                          {formatUtcTimestamp(competition.competitionEnd)}
-                        </dd>
-                      </div>
-                    </dl>
-                  </CardContent>
-                </Card>
-              </div>
 
               <Card>
                 <CardHeader>
-                  <CardTitle className="th-h3">Participation &amp; Registration</CardTitle>
+                  <CardTitle className="inline-flex items-center gap-2 th-h3">
+                    <Calendar className="h-4 w-4" aria-hidden="true" />
+                    Timeline
+                  </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  {actionNotice ? (
-                    <div
-                      role="status"
-                      className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
-                    >
-                      <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>{actionNotice}</span>
+                <CardContent>
+                  <dl className="space-y-2 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Registration opens</dt>
+                      <dd className="font-mono text-xs text-foreground">
+                        {formatUtcTimestamp(competition.registrationStart)}
+                      </dd>
                     </div>
-                  ) : null}
-
-                  {actionError ? (
-                    <div
-                      role="alert"
-                      className="rounded-md border border-border bg-background px-4 py-3 text-sm text-foreground"
-                    >
-                      {actionError}
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Registration closes</dt>
+                      <dd className="font-mono text-xs text-foreground">
+                        {formatUtcTimestamp(competition.registrationEnd)}
+                      </dd>
                     </div>
-                  ) : null}
-
-                  {competition.participationMode === 'TEAM' ? (
-                    <div className="space-y-3 rounded-md border border-border bg-muted/30 px-4 py-3 text-sm text-foreground">
-                      <p>
-                        This is a team competition (team size {competition.minTeamSize}–
-                        {competition.maxTeamSize}). Individual registration is not available; team
-                        creation and registration workflows are handled separately.
-                      </p>
-                      {canParticipate && competition.status === 'PUBLISHED' ? (
-                        <div>
-                          <Button variant="outline" size="sm" asChild>
-                            <Link
-                              href={`/competitions/${encodeURIComponent(competition.slug)}/team`}
-                            >
-                              Manage Team
-                            </Link>
-                          </Button>
-                        </div>
-                      ) : null}
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Competition starts</dt>
+                      <dd className="font-mono text-xs text-foreground">
+                        {formatUtcTimestamp(competition.competitionStart)}
+                      </dd>
                     </div>
-                  ) : authStatus === 'loading' ? (
-                    <LoadingIndicator showLabel label="Checking account session..." />
-                  ) : authStatus !== 'authenticated' || !user ? (
-                    <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-border bg-muted/30 px-4 py-3">
-                      <div className="flex items-center gap-2.5 text-sm text-foreground">
-                        <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>Sign in with a Talent account to register for this competition.</span>
-                      </div>
-                      <Button size="sm" asChild>
-                        <Link href="/login">Sign In to Register</Link>
-                      </Button>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Submissions close</dt>
+                      <dd className="font-mono text-xs text-foreground">
+                        {formatUtcTimestamp(competition.submissionEnd)}
+                      </dd>
                     </div>
-                  ) : !canParticipate ? (
-                    <div className="rounded-md border border-border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
-                      Registration is available only to accounts with the TALENT role and
-                      competition participation permission.
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Judging starts</dt>
+                      <dd className="font-mono text-xs text-foreground">
+                        {formatUtcTimestamp(competition.judgingStart)}
+                      </dd>
                     </div>
-                  ) : registrationState.status === 'loading' ? (
-                    <LoadingIndicator showLabel label="Loading your registration status..." />
-                  ) : registrationState.status === 'error' ? (
-                    <ErrorState
-                      title="Unable to load registration status"
-                      message={registrationState.message}
-                      onRetry={handleRetry}
-                    />
-                  ) : (
-                    <div className="space-y-4">
-                      {currentRegistration ? (
-                        <div className="space-y-2 rounded-md border border-border bg-muted/20 px-4 py-3 text-sm">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-medium text-foreground">
-                              Your registration status
-                            </span>
-                            <Badge
-                              variant={
-                                currentRegistration.status === 'REGISTERED' ? 'default' : 'outline'
-                              }
-                            >
-                              {currentRegistration.status}
-                            </Badge>
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            Registered: {formatUtcTimestamp(currentRegistration.registeredAt)}
-                          </p>
-                          {currentRegistration.status === 'WITHDRAWN' &&
-                          currentRegistration.withdrawnAt ? (
-                            <p className="text-xs text-muted-foreground">
-                              Withdrawn: {formatUtcTimestamp(currentRegistration.withdrawnAt)}
-                              {currentRegistration.withdrawalReason
-                                ? ` — ${currentRegistration.withdrawalReason}`
-                                : ''}
-                            </p>
-                          ) : null}
-                          {currentRegistration.status === 'REGISTERED' &&
-                          (competition.status === 'PUBLISHED' ||
-                            competition.status === 'COMPLETED') ? (
-                            <div className="pt-2">
-                              <Button variant="outline" size="sm" asChild>
-                                <Link
-                                  href={`/competitions/${encodeURIComponent(competition.slug)}/submission`}
-                                >
-                                  {competition.status === 'COMPLETED'
-                                    ? 'View Submission'
-                                    : 'Manage Submission'}
-                                </Link>
-                              </Button>
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <p className="text-sm text-muted-foreground">
-                          You are not currently registered for this competition.
-                        </p>
-                      )}
-
-                      {currentRegistration?.status === 'DISQUALIFIED' ? (
-                        <p className="text-sm text-muted-foreground">
-                          Disqualified participations cannot re-register for this competition.
-                        </p>
-                      ) : !isRegistrationWindowOpen ? (
-                        <p className="text-sm text-muted-foreground">
-                          Registration actions are closed (current phase: {competition.phase}).
-                        </p>
-                      ) : currentRegistration?.status === 'REGISTERED' ? (
-                        <div className="space-y-3 border-t border-border pt-4">
-                          <div className="space-y-1.5">
-                            <label
-                              htmlFor="withdrawal-reason"
-                              className="text-xs font-medium text-foreground"
-                            >
-                              Withdrawal reason (optional)
-                            </label>
-                            <Input
-                              id="withdrawal-reason"
-                              value={withdrawReason}
-                              maxLength={MAX_WITHDRAWAL_REASON_LENGTH}
-                              disabled={isMutating}
-                              placeholder="Optional reason for withdrawing..."
-                              onChange={(event) => setWithdrawReason(event.target.value)}
-                            />
-                          </div>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            disabled={isMutating}
-                            onClick={() => void handleWithdraw()}
-                          >
-                            {isMutating ? 'Withdrawing...' : 'Withdraw Registration'}
-                          </Button>
-                        </div>
-                      ) : (
-                        <div>
-                          <Button
-                            type="button"
-                            disabled={isMutating}
-                            onClick={() => void handleRegister()}
-                          >
-                            {isMutating ? 'Registering...' : 'Register for Competition'}
-                          </Button>
-                        </div>
-                      )}
-                      {competition.participationMode === 'BOTH' &&
-                      competition.status === 'PUBLISHED' ? (
-                        <div className="border-t border-border pt-3">
-                          <Button variant="outline" size="sm" asChild>
-                            <Link
-                              href={`/competitions/${encodeURIComponent(competition.slug)}/team`}
-                            >
-                              Manage Team
-                            </Link>
-                          </Button>
-                        </div>
-                      ) : null}
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Judging ends</dt>
+                      <dd className="font-mono text-xs text-foreground">
+                        {formatUtcTimestamp(competition.judgingEnd)}
+                      </dd>
                     </div>
-                  )}
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-muted-foreground">Competition ends</dt>
+                      <dd className="font-mono text-xs text-foreground">
+                        {formatUtcTimestamp(competition.competitionEnd)}
+                      </dd>
+                    </div>
+                  </dl>
                 </CardContent>
               </Card>
-            </>
-          ) : null}
-        </div>
-      </main>
-    </AppShell>
+            </div>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="th-h3">Participation &amp; Registration</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {actionNotice ? (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-4 py-3 text-sm text-foreground"
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{actionNotice}</span>
+                  </div>
+                ) : null}
+
+                {actionError ? (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-border bg-background px-4 py-3 text-sm text-foreground"
+                  >
+                    {actionError}
+                  </div>
+                ) : null}
+
+                {competition.participationMode === 'TEAM' ? (
+                  <div className="space-y-3 rounded-md border border-border bg-muted/30 px-4 py-3 text-sm text-foreground">
+                    <p>
+                      This is a team competition (team size {competition.minTeamSize}–
+                      {competition.maxTeamSize}). Individual registration is not available; team
+                      creation and registration workflows are handled separately.
+                    </p>
+                    {canParticipate && competition.status === 'PUBLISHED' ? (
+                      <div>
+                        <Button variant="outline" size="sm" asChild>
+                          <Link href={`/competitions/${encodeURIComponent(competition.slug)}/team`}>
+                            Manage Team
+                          </Link>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : authStatus === 'loading' ? (
+                  <LoadingIndicator showLabel label="Checking account session..." />
+                ) : authStatus !== 'authenticated' || !user ? (
+                  <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-border bg-muted/30 px-4 py-3">
+                    <div className="flex items-center gap-2.5 text-sm text-foreground">
+                      <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Sign in with a Talent account to register for this competition.</span>
+                    </div>
+                    <Button size="sm" asChild>
+                      <Link href="/login">Sign In to Register</Link>
+                    </Button>
+                  </div>
+                ) : !canParticipate ? (
+                  <div className="rounded-md border border-border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+                    Registration is available only to accounts with the TALENT role and competition
+                    participation permission.
+                  </div>
+                ) : registrationState.status === 'loading' ? (
+                  <LoadingIndicator showLabel label="Loading your registration status..." />
+                ) : registrationState.status === 'error' ? (
+                  <ErrorState
+                    title="Unable to load registration status"
+                    message={registrationState.message}
+                    onRetry={handleRetry}
+                  />
+                ) : (
+                  <div className="space-y-4">
+                    {currentRegistration ? (
+                      <div className="space-y-2 rounded-md border border-border bg-muted/20 px-4 py-3 text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-foreground">
+                            Your registration status
+                          </span>
+                          <Badge
+                            variant={
+                              currentRegistration.status === 'REGISTERED' ? 'default' : 'outline'
+                            }
+                          >
+                            {currentRegistration.status}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Registered: {formatUtcTimestamp(currentRegistration.registeredAt)}
+                        </p>
+                        {currentRegistration.status === 'WITHDRAWN' &&
+                        currentRegistration.withdrawnAt ? (
+                          <p className="text-xs text-muted-foreground">
+                            Withdrawn: {formatUtcTimestamp(currentRegistration.withdrawnAt)}
+                            {currentRegistration.withdrawalReason
+                              ? ` — ${currentRegistration.withdrawalReason}`
+                              : ''}
+                          </p>
+                        ) : null}
+                        {currentRegistration.status === 'REGISTERED' &&
+                        (competition.status === 'PUBLISHED' ||
+                          competition.status === 'COMPLETED') ? (
+                          <div className="pt-2">
+                            <Button variant="outline" size="sm" asChild>
+                              <Link
+                                href={`/competitions/${encodeURIComponent(competition.slug)}/submission`}
+                              >
+                                {competition.status === 'COMPLETED'
+                                  ? 'View Submission'
+                                  : 'Manage Submission'}
+                              </Link>
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        You are not currently registered for this competition.
+                      </p>
+                    )}
+
+                    {currentRegistration?.status === 'DISQUALIFIED' ? (
+                      <p className="text-sm text-muted-foreground">
+                        Disqualified participations cannot re-register for this competition.
+                      </p>
+                    ) : !isRegistrationWindowOpen ? (
+                      <p className="text-sm text-muted-foreground">
+                        Registration actions are closed (current phase: {competition.phase}).
+                      </p>
+                    ) : currentRegistration?.status === 'REGISTERED' ? (
+                      <div className="space-y-3 border-t border-border pt-4">
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="withdrawal-reason"
+                            className="text-xs font-medium text-foreground"
+                          >
+                            Withdrawal reason (optional)
+                          </label>
+                          <Input
+                            id="withdrawal-reason"
+                            value={withdrawReason}
+                            maxLength={MAX_WITHDRAWAL_REASON_LENGTH}
+                            disabled={isMutating}
+                            placeholder="Optional reason for withdrawing..."
+                            onChange={(event) => setWithdrawReason(event.target.value)}
+                          />
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={isMutating}
+                          onClick={() => void handleWithdraw()}
+                        >
+                          {isMutating ? 'Withdrawing...' : 'Withdraw Registration'}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div>
+                        <Button
+                          type="button"
+                          disabled={isMutating}
+                          onClick={() => void handleRegister()}
+                        >
+                          {isMutating ? 'Registering...' : 'Register for Competition'}
+                        </Button>
+                      </div>
+                    )}
+                    {competition.participationMode === 'BOTH' &&
+                    competition.status === 'PUBLISHED' ? (
+                      <div className="border-t border-border pt-3">
+                        <Button variant="outline" size="sm" asChild>
+                          <Link href={`/competitions/${encodeURIComponent(competition.slug)}/team`}>
+                            Manage Team
+                          </Link>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </>
+        ) : null}
+      </div>
+    </main>
   );
 }
