@@ -2,9 +2,10 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { CheckCircle2, FileText, Lock, ShieldAlert, Trophy } from 'lucide-react';
+import { CheckCircle2, FileText, Lock, ShieldAlert, Trash2, Trophy, Upload, X } from 'lucide-react';
 import { RoleGuard } from '@/components/auth/role-guard';
 import { AppShell } from '@/components/layout/app-shell';
+import { TalentMedia } from '@/components/media/talent-media';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -31,13 +32,23 @@ import {
   type IndividualRegistrationSummary,
 } from '@/lib/competitions-registration-api';
 import {
+  attachSubmissionMedia,
   createSubmissionDraft,
+  detachSubmissionMedia,
   getMySubmission,
   type SubmissionDraftResponse,
   submitSubmissionDraft,
   updateSubmissionDraft,
 } from '@/lib/competitions-submissions-api';
 import { ApiError, getErrorMessage } from '@/lib/errors';
+import {
+  fetchMediaCapabilities,
+  formatBytesCompact,
+  type MediaAssetData,
+  type MediaCapabilitiesData,
+  uploadSignedMediaAsset,
+  validateClientMediaFile,
+} from '@/lib/media-upload';
 
 export interface IndividualSubmissionManagerProps {
   slug: string;
@@ -48,6 +59,55 @@ const MAX_SUMMARY_LENGTH = 500;
 const MAX_DESCRIPTION_LENGTH = 8000;
 const MAX_EXTERNAL_LINKS = 5;
 const MAX_EXTERNAL_LINK_LENGTH = 500;
+const MAX_MEDIA_ATTACHMENTS = 10;
+const MAX_MEDIA_CAPTION_LENGTH = 300;
+
+type SubmissionUploadCategory =
+  'PORTFOLIO_PHOTO' | 'PORTFOLIO_ARTWORK' | 'GENERAL_TALENT' | 'PORTFOLIO_VIDEO';
+
+const SUBMISSION_MEDIA_CATEGORY_LABELS: ReadonlyArray<{
+  value: SubmissionUploadCategory;
+  label: string;
+}> = [
+  { value: 'PORTFOLIO_PHOTO', label: 'Photo' },
+  { value: 'PORTFOLIO_ARTWORK', label: 'Artwork' },
+  { value: 'GENERAL_TALENT', label: 'General Talent' },
+  { value: 'PORTFOLIO_VIDEO', label: 'Video' },
+];
+
+interface PendingAttachState {
+  asset: MediaAssetData;
+  caption: string | null;
+  statusUnknown: boolean;
+}
+
+function isSubmissionEditableAt(
+  competition: PublicCompetitionDetails,
+  submission: SubmissionDraftResponse | null,
+  nowMs: number,
+): boolean {
+  if (!submission || submission.status !== 'DRAFT') {
+    return false;
+  }
+  if (submission.reopenUntil !== null) {
+    const reopenUntilMs = new Date(submission.reopenUntil).getTime();
+    const judgingStartMs = new Date(competition.judgingStart).getTime();
+    return (
+      !Number.isNaN(reopenUntilMs) &&
+      !Number.isNaN(judgingStartMs) &&
+      nowMs < reopenUntilMs &&
+      nowMs < judgingStartMs
+    );
+  }
+  const compStartMs = new Date(competition.competitionStart).getTime();
+  const subEndMs = new Date(competition.submissionEnd).getTime();
+  return (
+    !Number.isNaN(compStartMs) &&
+    !Number.isNaN(subEndMs) &&
+    nowMs >= compStartMs &&
+    nowMs < subEndMs
+  );
+}
 
 interface FormValues {
   title: string;
@@ -223,6 +283,18 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
   const [actionNotice, setActionNotice] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
+  const [capabilities, setCapabilities] = React.useState<MediaCapabilitiesData | null>(null);
+  const [mediaCategory, setMediaCategory] =
+    React.useState<SubmissionUploadCategory>('PORTFOLIO_PHOTO');
+  const [mediaCaption, setMediaCaption] = React.useState('');
+  const [isUploadingMedia, setIsUploadingMedia] = React.useState(false);
+  const [uploadProgress, setUploadProgress] = React.useState(0);
+  const [isMutatingMedia, setIsMutatingMedia] = React.useState(false);
+  const [removingMediaId, setRemovingMediaId] = React.useState<string | null>(null);
+  const [pendingAttach, setPendingAttach] = React.useState<PendingAttachState | null>(null);
+  const [mediaError, setMediaError] = React.useState<string | null>(null);
+  const uploadCancelRef = React.useRef<(() => void) | null>(null);
+
   const loadWorkspace = React.useCallback(
     async (options?: { preserveForm?: boolean; preserveNotice?: boolean }) => {
       if (!options?.preserveNotice) {
@@ -303,6 +375,11 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
           setLoadState({ status: 'error', message: getErrorMessage(error) });
           return;
         }
+      }
+
+      const nextCaps = await fetchMediaCapabilities().catch(() => null);
+      if (nextCaps) {
+        setCapabilities(nextCaps);
       }
 
       const nextSaved = formValuesFromSubmission(submission);
@@ -409,6 +486,12 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
 
       if (cancelled) return;
 
+      const nextCaps = await fetchMediaCapabilities().catch(() => null);
+      if (cancelled) return;
+      if (nextCaps) {
+        setCapabilities(nextCaps);
+      }
+
       const nextSaved = formValuesFromSubmission(submission);
       setSavedFormValues(nextSaved);
       setFormValues(nextSaved);
@@ -435,7 +518,7 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
   }, [loadWorkspace]);
 
   const handleSaveDraft = React.useCallback(async () => {
-    if (isMutating || loadState.status !== 'ready') return;
+    if (isMutating || isUploadingMedia || isMutatingMedia || loadState.status !== 'ready') return;
 
     const validated = validateAndNormalizeForm(formValues);
     if (validated.error || !validated.payload) {
@@ -470,10 +553,19 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
     } finally {
       setIsMutating(false);
     }
-  }, [formValues, isMutating, loadState, loadWorkspace, slug]);
+  }, [formValues, isMutating, isMutatingMedia, isUploadingMedia, loadState, loadWorkspace, slug]);
 
   const handleConfirmSubmit = React.useCallback(async () => {
-    if (isMutating || loadState.status !== 'ready' || !loadState.submission) return;
+    if (
+      isMutating ||
+      isUploadingMedia ||
+      isMutatingMedia ||
+      pendingAttach !== null ||
+      loadState.status !== 'ready' ||
+      !loadState.submission
+    ) {
+      return;
+    }
 
     setIsMutating(true);
     setActionError(null);
@@ -500,7 +592,237 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
     } finally {
       setIsMutating(false);
     }
-  }, [isMutating, loadState, loadWorkspace, slug]);
+  }, [
+    isMutating,
+    isMutatingMedia,
+    isUploadingMedia,
+    loadState,
+    loadWorkspace,
+    pendingAttach,
+    slug,
+  ]);
+
+  const attemptAttachAsset = React.useCallback(
+    async (asset: MediaAssetData, caption: string | null, options?: { checkFirst?: boolean }) => {
+      setIsMutatingMedia(true);
+      setMediaError(null);
+      setActionNotice(null);
+
+      try {
+        if (options?.checkFirst) {
+          let refreshed: SubmissionDraftResponse;
+          try {
+            refreshed = await getMySubmission(slug);
+          } catch (refreshError) {
+            setPendingAttach({ asset, caption, statusUnknown: true });
+            setMediaError(getErrorMessage(refreshError));
+            return;
+          }
+
+          const checkMs = Date.now();
+          setLoadState((prev) =>
+            prev.status === 'ready'
+              ? { ...prev, submission: refreshed, evaluatedAtMs: checkMs }
+              : prev,
+          );
+
+          if (refreshed.media.some((item) => item.mediaAssetId === asset.id)) {
+            setPendingAttach(null);
+            setMediaCaption('');
+            setActionNotice('Media attachment confirmed.');
+            return;
+          }
+
+          if (
+            loadState.status !== 'ready' ||
+            !isSubmissionEditableAt(loadState.competition, refreshed, checkMs)
+          ) {
+            setPendingAttach(null);
+            setMediaError('Submission is no longer editable; media was not attached.');
+            return;
+          }
+        }
+
+        const updated = await attachSubmissionMedia(slug, {
+          items: [{ mediaAssetId: asset.id, caption }],
+        });
+        setPendingAttach(null);
+        setMediaCaption('');
+        setLoadState((prev) =>
+          prev.status === 'ready'
+            ? { ...prev, submission: updated, evaluatedAtMs: Date.now() }
+            : prev,
+        );
+        setActionNotice('Media attached to submission draft.');
+      } catch (error) {
+        const isAmbiguous =
+          !(error instanceof ApiError) ||
+          error.statusCode >= 500 ||
+          error.statusCode === 408 ||
+          error.statusCode === 504;
+
+        if (isAmbiguous) {
+          try {
+            const refreshed = await getMySubmission(slug);
+            setLoadState((prev) =>
+              prev.status === 'ready'
+                ? { ...prev, submission: refreshed, evaluatedAtMs: Date.now() }
+                : prev,
+            );
+            if (refreshed.media.some((item) => item.mediaAssetId === asset.id)) {
+              setPendingAttach(null);
+              setMediaCaption('');
+              setActionNotice('Media attachment confirmed.');
+              return;
+            }
+            setPendingAttach({ asset, caption, statusUnknown: false });
+            setMediaError(getErrorMessage(error));
+            return;
+          } catch {
+            setPendingAttach({ asset, caption, statusUnknown: true });
+            setMediaError(getErrorMessage(error));
+            return;
+          }
+        }
+
+        setPendingAttach({ asset, caption, statusUnknown: false });
+        setMediaError(getErrorMessage(error));
+      } finally {
+        setIsMutatingMedia(false);
+      }
+    },
+    [loadState, slug],
+  );
+
+  const handleMediaFileChange = React.useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (
+        !file ||
+        isMutating ||
+        isUploadingMedia ||
+        isMutatingMedia ||
+        loadState.status !== 'ready' ||
+        loadState.submission === null
+      ) {
+        return;
+      }
+
+      if (loadState.submission.media.length >= MAX_MEDIA_ATTACHMENTS) {
+        setMediaError(
+          `A submission may include at most ${MAX_MEDIA_ATTACHMENTS} media attachments.`,
+        );
+        return;
+      }
+
+      if (capabilities !== null && !capabilities.enabled) {
+        setMediaError(
+          'Cloud media storage is not configured in this environment. Uploading is disabled.',
+        );
+        return;
+      }
+
+      const trimmedCaption = mediaCaption.trim();
+      if (trimmedCaption.length > MAX_MEDIA_CAPTION_LENGTH) {
+        setMediaError(`Caption must not exceed ${MAX_MEDIA_CAPTION_LENGTH} characters.`);
+        return;
+      }
+
+      const validationError = validateClientMediaFile(file, mediaCategory, capabilities);
+      if (validationError) {
+        setMediaError(validationError);
+        return;
+      }
+
+      setMediaError(null);
+      setActionNotice(null);
+      setPendingAttach(null);
+      setIsUploadingMedia(true);
+      setUploadProgress(5);
+
+      let uploadedAsset: MediaAssetData;
+      try {
+        uploadedAsset = await uploadSignedMediaAsset({
+          file,
+          category: mediaCategory,
+          onProgress: setUploadProgress,
+          onCancelHandle: (cancelFn) => {
+            uploadCancelRef.current = cancelFn;
+          },
+        });
+      } catch (error) {
+        setMediaError(getErrorMessage(error));
+        return;
+      } finally {
+        uploadCancelRef.current = null;
+        setIsUploadingMedia(false);
+      }
+
+      await attemptAttachAsset(uploadedAsset, trimmedCaption.length > 0 ? trimmedCaption : null);
+    },
+    [
+      attemptAttachAsset,
+      capabilities,
+      isMutating,
+      isMutatingMedia,
+      isUploadingMedia,
+      loadState,
+      mediaCaption,
+      mediaCategory,
+    ],
+  );
+
+  const handleRetryPendingAttach = React.useCallback(async () => {
+    if (!pendingAttach || isMutating || isUploadingMedia || isMutatingMedia) {
+      return;
+    }
+    await attemptAttachAsset(pendingAttach.asset, pendingAttach.caption, {
+      checkFirst: pendingAttach.statusUnknown,
+    });
+  }, [attemptAttachAsset, isMutating, isMutatingMedia, isUploadingMedia, pendingAttach]);
+
+  const handleDismissPendingAttach = React.useCallback(() => {
+    if (isMutatingMedia || !pendingAttach || pendingAttach.statusUnknown) return;
+    setPendingAttach(null);
+    setMediaError(null);
+  }, [isMutatingMedia, pendingAttach]);
+
+  const handleDetachMedia = React.useCallback(
+    async (submissionMediaId: string) => {
+      if (
+        isMutating ||
+        isUploadingMedia ||
+        isMutatingMedia ||
+        loadState.status !== 'ready' ||
+        loadState.submission === null
+      ) {
+        return;
+      }
+
+      setIsMutatingMedia(true);
+      setRemovingMediaId(submissionMediaId);
+      setMediaError(null);
+      setActionNotice(null);
+
+      try {
+        const updated = await detachSubmissionMedia(slug, submissionMediaId);
+        setLoadState((prev) =>
+          prev.status === 'ready'
+            ? { ...prev, submission: updated, evaluatedAtMs: Date.now() }
+            : prev,
+        );
+        setActionNotice('Media attachment removed from submission.');
+      } catch (error) {
+        setMediaError(getErrorMessage(error));
+        await loadWorkspace({ preserveForm: true, preserveNotice: true });
+      } finally {
+        setRemovingMediaId(null);
+        setIsMutatingMedia(false);
+      }
+    },
+    [isMutating, isMutatingMedia, isUploadingMedia, loadState, loadWorkspace, slug],
+  );
 
   const detailHref = `/competitions/${encodeURIComponent(slug)}`;
 
@@ -604,7 +926,19 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
     (submission.reopenUntil !== null ? isReopenedWindowOpen : isNormalWindowOpen);
 
   const isDirty = submission !== null && !areFormValuesEqual(formValues, savedFormValues);
-  const canFinalize = canEditOrSubmitDraft && !isDirty && !isMutating;
+  const canFinalize =
+    canEditOrSubmitDraft &&
+    !isDirty &&
+    !isMutating &&
+    !isUploadingMedia &&
+    !isMutatingMedia &&
+    pendingAttach === null;
+  const sortedMedia = submission
+    ? [...submission.media].sort((a, b) => a.sortOrder - b.sortOrder)
+    : [];
+  const storageDisabled = capabilities !== null && !capabilities.enabled;
+  const atAttachmentLimit = sortedMedia.length >= MAX_MEDIA_ATTACHMENTS;
+  const activeCategoryRule = capabilities?.limits?.[mediaCategory];
 
   return (
     <div className="space-y-6">
@@ -836,6 +1170,214 @@ function IndividualSubmissionContent({ slug }: IndividualSubmissionManagerProps)
                 </ul>
               </div>
             ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {submission !== null ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="th-h3">Submission Media</CardTitle>
+            <CardDescription>
+              {sortedMedia.length} of {MAX_MEDIA_ATTACHMENTS} attachments.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {mediaError ? (
+              <div
+                role="alert"
+                className="rounded-md border border-border bg-background px-4 py-3 text-sm text-foreground"
+              >
+                {mediaError}
+              </div>
+            ) : null}
+
+            {pendingAttach ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/30 px-4 py-3 text-sm">
+                <span>
+                  {pendingAttach.statusUnknown
+                    ? 'Attachment status is unknown after an error. Check status before finalizing.'
+                    : 'Upload completed, but attachment failed. Retry attaching this asset without re-uploading.'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isMutatingMedia}
+                    onClick={() => void handleRetryPendingAttach()}
+                  >
+                    {isMutatingMedia
+                      ? pendingAttach.statusUnknown
+                        ? 'Checking...'
+                        : 'Retrying...'
+                      : pendingAttach.statusUnknown
+                        ? 'Check Status'
+                        : 'Retry Attach'}
+                  </Button>
+                  {!pendingAttach.statusUnknown ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isMutatingMedia}
+                      onClick={handleDismissPendingAttach}
+                    >
+                      Dismiss
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {canEditOrSubmitDraft ? (
+              <div className="space-y-3 rounded-md border border-border bg-muted/20 p-4">
+                {storageDisabled ? (
+                  <p className="text-xs text-muted-foreground">
+                    Cloud media storage is not configured in this environment. Uploading is
+                    disabled.
+                  </p>
+                ) : null}
+                {atAttachmentLimit ? (
+                  <p className="text-xs text-muted-foreground">
+                    Maximum of {MAX_MEDIA_ATTACHMENTS} media attachments reached. Remove an existing
+                    attachment to upload another.
+                  </p>
+                ) : null}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="submission-media-category"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Media category
+                    </label>
+                    <select
+                      id="submission-media-category"
+                      value={mediaCategory}
+                      disabled={isUploadingMedia || isMutatingMedia || isMutating}
+                      onChange={(event) =>
+                        setMediaCategory(event.target.value as SubmissionUploadCategory)
+                      }
+                      className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {SUBMISSION_MEDIA_CATEGORY_LABELS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="submission-media-caption"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Caption (optional, max 300 characters)
+                    </label>
+                    <Input
+                      id="submission-media-caption"
+                      value={mediaCaption}
+                      maxLength={MAX_MEDIA_CAPTION_LENGTH}
+                      disabled={isUploadingMedia || isMutatingMedia || isMutating}
+                      placeholder="Optional caption for this file"
+                      onChange={(event) => setMediaCaption(event.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="submission-media-file"
+                      className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Upload media file</span>
+                    </label>
+                    <input
+                      id="submission-media-file"
+                      type="file"
+                      accept={activeCategoryRule?.mimeTypes.join(',')}
+                      disabled={
+                        isUploadingMedia ||
+                        isMutatingMedia ||
+                        isMutating ||
+                        storageDisabled ||
+                        atAttachmentLimit
+                      }
+                      onChange={(event) => void handleMediaFileChange(event)}
+                      className="block text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-border file:bg-background file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground"
+                    />
+                    {activeCategoryRule ? (
+                      <p className="text-xs text-muted-foreground">
+                        Max {formatBytesCompact(activeCategoryRule.maxBytes)} (
+                        {activeCategoryRule.mimeTypes.join(', ')})
+                      </p>
+                    ) : null}
+                  </div>
+
+                  {isUploadingMedia ? (
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-foreground">
+                        Uploading {uploadProgress}%
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => uploadCancelRef.current?.()}
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        Cancel Upload
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {sortedMedia.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No media files attached to this submission.
+              </p>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {sortedMedia.map((item) => (
+                  <div
+                    key={item.id}
+                    className="space-y-3 rounded-md border border-border bg-card p-3"
+                  >
+                    <TalentMedia
+                      type={item.resourceType === 'VIDEO' ? 'video' : 'image'}
+                      src={item.secureUrl ?? item.thumbnailUrl ?? ''}
+                      poster={item.thumbnailUrl ?? undefined}
+                      alt={item.caption ?? `Submission media ${item.sortOrder + 1}`}
+                      caption={item.caption ?? undefined}
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline">{item.category}</Badge>
+                        <span className="text-xs text-muted-foreground">#{item.sortOrder + 1}</span>
+                      </div>
+                      {canEditOrSubmitDraft ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isMutatingMedia || isUploadingMedia || isMutating}
+                          onClick={() => void handleDetachMedia(item.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          {removingMediaId === item.id ? 'Removing...' : 'Remove'}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </CardContent>
         </Card>
       ) : null}

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, type AuthUser } from '@/components/auth/auth-provider';
 import { IndividualSubmissionManager } from '@/components/competitions/individual-submission-manager';
+import * as mediaUpload from '@/lib/media-upload';
 
 function buildTalentUser(overrides?: Partial<AuthUser>): AuthUser {
   return {
@@ -92,6 +93,44 @@ function makeSubmission(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function makeMediaCapabilities(enabled = true): mediaUpload.MediaCapabilitiesData {
+  return {
+    enabled,
+    provider: enabled ? 'cloudinary' : 'disabled',
+    maxBytes: 50 * 1024 * 1024,
+    limits: {
+      PROFILE_AVATAR: { maxBytes: 2 * 1024 * 1024, mimeTypes: ['image/jpeg', 'image/png'] },
+      PROFILE_COVER: { maxBytes: 5 * 1024 * 1024, mimeTypes: ['image/jpeg', 'image/png'] },
+      PORTFOLIO_PHOTO: { maxBytes: 10 * 1024 * 1024, mimeTypes: ['image/jpeg', 'image/png'] },
+      PORTFOLIO_ARTWORK: { maxBytes: 10 * 1024 * 1024, mimeTypes: ['image/jpeg', 'image/png'] },
+      GENERAL_TALENT: { maxBytes: 10 * 1024 * 1024, mimeTypes: ['image/jpeg', 'image/png'] },
+      PORTFOLIO_VIDEO: {
+        maxBytes: 50 * 1024 * 1024,
+        maxDurationSeconds: 120,
+        mimeTypes: ['video/mp4'],
+      },
+    },
+  };
+}
+
+function makeMediaItem(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'sm_1',
+    mediaAssetId: 'ma_1',
+    sortOrder: 0,
+    caption: 'Stage photo',
+    resourceType: 'IMAGE',
+    category: 'PORTFOLIO_PHOTO',
+    secureUrl: 'https://cdn.example.com/photo1.jpg',
+    thumbnailUrl: 'https://cdn.example.com/photo1-thumb.jpg',
+    mimeType: 'image/jpeg',
+    width: 1200,
+    height: 800,
+    durationSec: null,
+    ...overrides,
+  };
+}
+
 function mockWorkspaceFetch(options: {
   authUser: AuthUser | null;
   onDetail?: () => Response | Promise<Response>;
@@ -100,6 +139,9 @@ function mockWorkspaceFetch(options: {
   onCreateDraft?: (init?: RequestInit) => Response | Promise<Response>;
   onUpdateDraft?: (init?: RequestInit) => Response | Promise<Response>;
   onSubmit?: () => Response | Promise<Response>;
+  onCapabilities?: () => Response | Promise<Response>;
+  onAttachMedia?: (init?: RequestInit) => Response | Promise<Response>;
+  onDetachMedia?: (url: string) => Response | Promise<Response>;
 }) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
@@ -118,6 +160,15 @@ function mockWorkspaceFetch(options: {
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
+    }
+    if (url.endsWith('/api/media/capabilities')) {
+      if (options.onCapabilities) {
+        return options.onCapabilities();
+      }
+      return new Response(JSON.stringify({ success: true, data: makeMediaCapabilities(true) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
     if (url.endsWith('/api/competitions/me/registrations')) {
       if (!options.onMyRegistrations) {
@@ -138,6 +189,14 @@ function mockWorkspaceFetch(options: {
     if (url.endsWith('/submission/submit')) {
       if (!options.onSubmit) throw new Error('Unexpected POST submit');
       return options.onSubmit();
+    }
+    if (url.endsWith('/submission/media') && init?.method === 'POST') {
+      if (!options.onAttachMedia) throw new Error('Unexpected POST submission/media');
+      return options.onAttachMedia(init);
+    }
+    if (url.includes('/submission/media/') && init?.method === 'DELETE') {
+      if (!options.onDetachMedia) throw new Error('Unexpected DELETE submission/media');
+      return options.onDetachMedia(url);
     }
     if (url.endsWith('/submission')) {
       if (!options.onGetSubmission) {
@@ -613,9 +672,7 @@ describe('Individual Submission Workspace (/competitions/[slug]/submission)', ()
     );
     expect(await screen.findByText('Read-Only Submission')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Save Draft' })).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Finalize Submission' }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Finalize Submission' })).not.toBeInTheDocument();
     pastJudgingRender.unmount();
     vi.restoreAllMocks();
 
@@ -707,5 +764,691 @@ describe('Individual Submission Workspace (/competitions/[slug]/submission)', ()
       await screen.findByText('This submission has been disqualified and is read-only.'),
     ).toBeInTheDocument();
     expect(screen.getByText('DISQUALIFIED')).toBeInTheDocument();
+  });
+
+  it('renders attached media in sort order and keeps read-only submissions without upload or remove controls', async () => {
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              submission: makeSubmission({
+                status: 'SUBMITTED',
+                currentVersion: 1,
+                media: [
+                  makeMediaItem({
+                    id: 'sm_2',
+                    mediaAssetId: 'ma_2',
+                    sortOrder: 1,
+                    caption: 'Second item',
+                    category: 'PORTFOLIO_ARTWORK',
+                  }),
+                  makeMediaItem({
+                    id: 'sm_1',
+                    mediaAssetId: 'ma_1',
+                    sortOrder: 0,
+                    caption: 'First item',
+                    category: 'PORTFOLIO_PHOTO',
+                  }),
+                ],
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('Submission Media')).toBeInTheDocument();
+    const images = screen.getAllByRole('img');
+    expect(images).toHaveLength(2);
+    expect(images[0]).toHaveAttribute('alt', 'First item');
+    expect(images[1]).toHaveAttribute('alt', 'Second item');
+    expect(screen.getByText('PORTFOLIO_PHOTO')).toBeInTheDocument();
+    expect(screen.getByText('PORTFOLIO_ARTWORK')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Upload media file')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+  });
+
+  it('uploads to READY, attaches media, preserves unsaved text edits, and detaches without deleting the asset', async () => {
+    const user = userEvent.setup();
+    const deleteSpy = vi.spyOn(mediaUpload, 'deleteMediaAsset').mockResolvedValue();
+    const uploadSpy = vi.spyOn(mediaUpload, 'uploadSignedMediaAsset').mockResolvedValue({
+      id: 'asset_ready_1',
+      resourceType: 'IMAGE',
+      category: 'PORTFOLIO_PHOTO',
+      provider: 'cloudinary',
+      providerAssetId: 'pub_1',
+      secureUrl: 'https://cdn.example.com/new.jpg',
+      thumbnailUrl: 'https://cdn.example.com/new-thumb.jpg',
+      mimeType: 'image/jpeg',
+      format: 'jpg',
+      sizeBytes: 1024,
+      width: 800,
+      height: 600,
+      durationSec: null,
+      status: 'READY',
+      variants: null,
+      createdAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    let currentMedia: Array<Record<string, unknown>> = [];
+    let attachPayload: string | undefined;
+    let detachedUrl: string | undefined;
+
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { submission: makeSubmission({ media: currentMedia }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onAttachMedia: (init) => {
+        attachPayload = typeof init?.body === 'string' ? init.body : undefined;
+        currentMedia = [
+          makeMediaItem({
+            id: 'sm_new_1',
+            mediaAssetId: 'asset_ready_1',
+            caption: 'My live capture',
+          }),
+        ];
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { submission: makeSubmission({ media: currentMedia }) },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onDetachMedia: (url) => {
+        detachedUrl = url;
+        currentMedia = [];
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: { submission: makeSubmission({ media: [] }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const titleInput = await screen.findByLabelText(/Title/);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Unsaved Title Kept');
+    await user.type(screen.getByLabelText(/Caption/), '  My live capture  ');
+
+    const fileInput = screen.getByLabelText('Upload media file');
+    const file = new File(['hello'], 'stage.jpg', { type: 'image/jpeg' });
+    await user.upload(fileInput, file);
+
+    expect(await screen.findByText('Media attached to submission draft.')).toBeInTheDocument();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(attachPayload).toBe(
+      JSON.stringify({ items: [{ mediaAssetId: 'asset_ready_1', caption: 'My live capture' }] }),
+    );
+    expect(screen.getByLabelText(/Title/)).toHaveValue('Unsaved Title Kept');
+    expect(screen.getByText('1 of 10 attachments.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(
+      await screen.findByText('Media attachment removed from submission.'),
+    ).toBeInTheDocument();
+    expect(detachedUrl).toContain('/submission/media/sm_new_1');
+    expect(screen.getByLabelText(/Title/)).toHaveValue('Unsaved Title Kept');
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('retains uploaded asset on attach failure, blocks finalization, retries without re-upload, and dismisses without deletion', async () => {
+    const user = userEvent.setup();
+    const deleteSpy = vi.spyOn(mediaUpload, 'deleteMediaAsset').mockResolvedValue();
+    const uploadSpy = vi.spyOn(mediaUpload, 'uploadSignedMediaAsset').mockResolvedValue({
+      id: 'asset_retry_1',
+      resourceType: 'IMAGE',
+      category: 'PORTFOLIO_PHOTO',
+      provider: 'cloudinary',
+      providerAssetId: 'pub_retry',
+      secureUrl: 'https://cdn.example.com/retry.jpg',
+      thumbnailUrl: 'https://cdn.example.com/retry-thumb.jpg',
+      mimeType: 'image/jpeg',
+      format: 'jpg',
+      sizeBytes: 1024,
+      width: 800,
+      height: 600,
+      durationSec: null,
+      status: 'READY',
+      variants: null,
+      createdAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    let attachAttempt = 0;
+
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(JSON.stringify({ success: true, data: { submission: makeSubmission() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onAttachMedia: () => {
+        attachAttempt += 1;
+        if (attachAttempt === 1) {
+          return new Response(JSON.stringify({ message: 'Conflict attaching media.' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              submission: makeSubmission({
+                media: [makeMediaItem({ id: 'sm_retry', mediaAssetId: 'asset_retry_1' })],
+              }),
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const fileInput = await screen.findByLabelText('Upload media file');
+    await user.upload(fileInput, new File(['img'], 'retry.jpg', { type: 'image/jpeg' }));
+
+    expect(await screen.findByText('Conflict attaching media.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry Attach' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Finalize Submission' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Retry Attach' }));
+    expect(await screen.findByText('Media attached to submission draft.')).toBeInTheDocument();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(attachAttempt).toBe(2);
+    expect(screen.getByRole('button', { name: 'Finalize Submission' })).toBeEnabled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('reconciles ambiguous timeout on attach by refreshing submission and confirming attachment', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(mediaUpload, 'uploadSignedMediaAsset').mockResolvedValue({
+      id: 'asset_timeout_1',
+      resourceType: 'IMAGE',
+      category: 'PORTFOLIO_PHOTO',
+      provider: 'cloudinary',
+      providerAssetId: 'pub_timeout',
+      secureUrl: 'https://cdn.example.com/timeout.jpg',
+      thumbnailUrl: 'https://cdn.example.com/timeout-thumb.jpg',
+      mimeType: 'image/jpeg',
+      format: 'jpg',
+      sizeBytes: 1024,
+      width: 800,
+      height: 600,
+      durationSec: null,
+      status: 'READY',
+      variants: null,
+      createdAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    let getCount = 0;
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () => {
+        getCount += 1;
+        const media =
+          getCount === 1
+            ? []
+            : [makeMediaItem({ id: 'sm_timeout', mediaAssetId: 'asset_timeout_1' })];
+        return new Response(
+          JSON.stringify({ success: true, data: { submission: makeSubmission({ media }) } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onAttachMedia: () =>
+        new Response(JSON.stringify({ message: 'Gateway timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const fileInput = await screen.findByLabelText('Upload media file');
+    await user.upload(fileInput, new File(['img'], 'timeout.jpg', { type: 'image/jpeg' }));
+
+    expect(await screen.findByText('Media attachment confirmed.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry Attach' })).not.toBeInTheDocument();
+    expect(screen.getByText('1 of 10 attachments.')).toBeInTheDocument();
+  });
+
+  it('enforces 10-attachment limit, disabled storage, and blocks finalization while upload is active', async () => {
+    const user = userEvent.setup();
+
+    // 1) Disabled storage
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(JSON.stringify({ success: true, data: { submission: makeSubmission() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onCapabilities: () =>
+        new Response(JSON.stringify({ success: true, data: makeMediaCapabilities(false) }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    const disabledRender = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+    expect(
+      await screen.findByText(
+        'Cloud media storage is not configured in this environment. Uploading is disabled.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('Upload media file')).toBeDisabled();
+    disabledRender.unmount();
+    vi.restoreAllMocks();
+
+    // 2) 10-attachment limit
+    const tenItems = Array.from({ length: 10 }, (_, idx) =>
+      makeMediaItem({ id: `sm_${idx}`, mediaAssetId: `ma_${idx}`, sortOrder: idx }),
+    );
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { submission: makeSubmission({ media: tenItems }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    const limitRender = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText('10 of 10 attachments.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Upload media file')).toBeDisabled();
+    limitRender.unmount();
+    vi.restoreAllMocks();
+
+    // 3) Active upload blocks finalization and supports cancellation
+    vi.spyOn(mediaUpload, 'uploadSignedMediaAsset').mockImplementation(({ onCancelHandle }) => {
+      return new Promise((_, reject) => {
+        onCancelHandle?.(() => reject(new Error('Upload cancelled.')));
+      });
+    });
+
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () =>
+        new Response(JSON.stringify({ success: true, data: { submission: makeSubmission() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const fileInput = await screen.findByLabelText('Upload media file');
+    await user.upload(fileInput, new File(['img'], 'active.jpg', { type: 'image/jpeg' }));
+
+    expect(await screen.findByRole('button', { name: 'Cancel Upload' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Finalize Submission' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel Upload' }));
+    expect(await screen.findByText('Upload cancelled.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Finalize Submission' })).toBeEnabled();
+  });
+
+  it('handles ambiguous attach + failed refresh, blocks dismissal/finalization, reconciles without duplicate POST, and allows safe dismissal on definitive rejection', async () => {
+    const user = userEvent.setup();
+    const deleteSpy = vi.spyOn(mediaUpload, 'deleteMediaAsset').mockResolvedValue();
+    const uploadSpy = vi.spyOn(mediaUpload, 'uploadSignedMediaAsset').mockResolvedValue({
+      id: 'asset_ambig_1',
+      resourceType: 'IMAGE',
+      category: 'PORTFOLIO_PHOTO',
+      provider: 'cloudinary',
+      providerAssetId: 'pub_ambig',
+      secureUrl: 'https://cdn.example.com/ambig.jpg',
+      thumbnailUrl: 'https://cdn.example.com/ambig-thumb.jpg',
+      mimeType: 'image/jpeg',
+      format: 'jpg',
+      sizeBytes: 1024,
+      width: 800,
+      height: 600,
+      durationSec: null,
+      status: 'READY',
+      variants: null,
+      createdAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    // 1) Ambiguous 504 + failed refresh -> Check Status reconciles when asset is present (no second POST)
+    let getAttempt = 0;
+    let attachAttempt = 0;
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () => {
+        getAttempt += 1;
+        if (getAttempt === 1) {
+          return new Response(
+            JSON.stringify({ success: true, data: { submission: makeSubmission() } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (getAttempt === 2) {
+          return new Response(JSON.stringify({ message: 'Refresh failed' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              submission: makeSubmission({
+                media: [
+                  makeMediaItem({
+                    id: 'sm_ambig',
+                    mediaAssetId: 'asset_ambig_1',
+                    caption: 'Kept caption',
+                  }),
+                ],
+              }),
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onAttachMedia: () => {
+        attachAttempt += 1;
+        return new Response(JSON.stringify({ message: 'Gateway timeout' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    const firstRender = render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const titleInput = await screen.findByLabelText(/Title/);
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Unsaved Title Preserved');
+    await user.type(screen.getByLabelText(/Caption/), 'Kept caption');
+    await user.upload(
+      screen.getByLabelText('Upload media file'),
+      new File(['img'], 'ambig.jpg', { type: 'image/jpeg' }),
+    );
+
+    expect(
+      await screen.findByText(
+        'Attachment status is unknown after an error. Check status before finalizing.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Finalize Submission' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Check Status' }));
+    expect(await screen.findByText('Media attachment confirmed.')).toBeInTheDocument();
+    expect(attachAttempt).toBe(1);
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText(/Title/)).toHaveValue('Unsaved Title Preserved');
+    firstRender.unmount();
+    vi.restoreAllMocks();
+
+    // 2) Confirmed absence via Check Status -> retries POST and attaches; definitive 409 allows Dismiss without deleteMediaAsset
+    vi.spyOn(mediaUpload, 'uploadSignedMediaAsset').mockResolvedValue({
+      id: 'asset_absent_1',
+      resourceType: 'IMAGE',
+      category: 'PORTFOLIO_PHOTO',
+      provider: 'cloudinary',
+      providerAssetId: 'pub_absent',
+      secureUrl: 'https://cdn.example.com/absent.jpg',
+      thumbnailUrl: 'https://cdn.example.com/absent-thumb.jpg',
+      mimeType: 'image/jpeg',
+      format: 'jpg',
+      sizeBytes: 1024,
+      width: 800,
+      height: 600,
+      durationSec: null,
+      status: 'READY',
+      variants: null,
+      createdAt: '2026-12-25T10:00:00.000Z',
+    });
+
+    let absentGetCount = 0;
+    let absentAttachCount = 0;
+    mockWorkspaceFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [makeRegistration('REGISTERED')],
+              teamMemberships: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetSubmission: () => {
+        absentGetCount += 1;
+        if (absentGetCount === 2) {
+          return new Response(JSON.stringify({ message: 'Refresh failed' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({ success: true, data: { submission: makeSubmission() } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onAttachMedia: () => {
+        absentAttachCount += 1;
+        if (absentAttachCount === 1) {
+          return new Response(JSON.stringify({ message: 'Gateway timeout' }), {
+            status: 504,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ message: 'Asset already used.' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <IndividualSubmissionManager slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    await user.upload(
+      await screen.findByLabelText('Upload media file'),
+      new File(['img'], 'absent.jpg', { type: 'image/jpeg' }),
+    );
+    await user.click(await screen.findByRole('button', { name: 'Check Status' }));
+    expect(await screen.findByText('Asset already used.')).toBeInTheDocument();
+    expect(absentAttachCount).toBe(2);
+
+    const dismissBtn = screen.getByRole('button', { name: 'Dismiss' });
+    await user.click(dismissBtn);
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Finalize Submission' })).toBeEnabled();
+    expect(deleteSpy).not.toHaveBeenCalled();
   });
 });

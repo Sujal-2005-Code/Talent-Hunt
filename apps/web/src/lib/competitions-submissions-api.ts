@@ -62,6 +62,15 @@ export interface UpdateSubmissionDraftInput {
   externalLinks?: string[];
 }
 
+export interface AttachSubmissionMediaItemInput {
+  mediaAssetId: string;
+  caption?: string | null;
+}
+
+export interface AttachSubmissionMediaInput {
+  items: AttachSubmissionMediaItemInput[];
+}
+
 interface ApiSuccessEnvelope<T> {
   success: true;
   data: T;
@@ -120,4 +129,31 @@ export async function submitSubmissionDraft(slug: string): Promise<{
     body: {},
   });
   return response.data;
+}
+
+export async function attachSubmissionMedia(
+  slug: string,
+  input: AttachSubmissionMediaInput,
+): Promise<SubmissionDraftResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ submission: SubmissionDraftResponse }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/submission/media`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  );
+  return response.data.submission;
+}
+
+export async function detachSubmissionMedia(
+  slug: string,
+  submissionMediaId: string,
+): Promise<SubmissionDraftResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ submission: SubmissionDraftResponse }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/submission/media/${encodeURIComponent(submissionMediaId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  return response.data.submission;
 }
