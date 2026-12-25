@@ -3,6 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { CheckCircle2, Mail, ShieldAlert, Trophy, Users } from 'lucide-react';
+import { useAuth } from '@/components/auth/auth-provider';
 import { RoleGuard } from '@/components/auth/role-guard';
 import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
@@ -27,6 +28,8 @@ import {
   type CompetitionTeamMemberResponse,
   createCompetitionTeam,
   getCompetitionTeamDetails,
+  inviteCompetitionTeamMember,
+  revokeCompetitionTeamInvite,
 } from '@/lib/competitions-teams-api';
 import { ApiError, getErrorMessage } from '@/lib/errors';
 
@@ -36,6 +39,7 @@ export interface TeamParticipationManagerProps {
 
 const MIN_TEAM_NAME_LENGTH = 2;
 const MAX_TEAM_NAME_LENGTH = 80;
+const USERNAME_REGEX = /^[a-z0-9_]{3,30}$/;
 
 type LoadState =
   | { status: 'loading' }
@@ -103,9 +107,13 @@ function formatMemberName(member: CompetitionTeamMemberResponse): string {
 }
 
 function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
+  const { user } = useAuth();
   const [loadState, setLoadState] = React.useState<LoadState>({ status: 'loading' });
   const [teamName, setTeamName] = React.useState('');
   const [isCreating, setIsCreating] = React.useState(false);
+  const [inviteUsername, setInviteUsername] = React.useState('');
+  const [isInviting, setIsInviting] = React.useState(false);
+  const [revokingMemberId, setRevokingMemberId] = React.useState<string | null>(null);
   const [actionNotice, setActionNotice] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
@@ -350,6 +358,74 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
     }
   }, [isCreating, loadState.status, loadWorkspace, slug, teamName]);
 
+  const handleInviteMember = React.useCallback(async () => {
+    if (
+      isInviting ||
+      revokingMemberId !== null ||
+      loadState.status !== 'ready' ||
+      !loadState.teamDetail ||
+      loadState.teamDetail.viewerAccess !== 'MEMBER'
+    ) {
+      return;
+    }
+
+    const normalized = inviteUsername.trim().toLowerCase();
+    if (!USERNAME_REGEX.test(normalized)) {
+      setActionError(
+        'Username must be 3–30 characters using lowercase letters, numbers, and underscores.',
+      );
+      return;
+    }
+
+    setIsInviting(true);
+    setActionError(null);
+    setActionNotice(null);
+
+    try {
+      await inviteCompetitionTeamMember(slug, loadState.teamDetail.team.id, {
+        username: normalized,
+      });
+      setInviteUsername('');
+      setActionNotice(`Invitation sent to @${normalized}.`);
+      await loadWorkspace({ preserveNotice: true });
+    } catch (error) {
+      setActionError(getErrorMessage(error));
+      await loadWorkspace({ preserveNotice: true });
+    } finally {
+      setIsInviting(false);
+    }
+  }, [inviteUsername, isInviting, loadState, loadWorkspace, revokingMemberId, slug]);
+
+  const handleRevokeInvite = React.useCallback(
+    async (memberId: string) => {
+      if (
+        isInviting ||
+        revokingMemberId !== null ||
+        loadState.status !== 'ready' ||
+        !loadState.teamDetail ||
+        loadState.teamDetail.viewerAccess !== 'MEMBER'
+      ) {
+        return;
+      }
+
+      setRevokingMemberId(memberId);
+      setActionError(null);
+      setActionNotice(null);
+
+      try {
+        await revokeCompetitionTeamInvite(slug, loadState.teamDetail.team.id, memberId);
+        setActionNotice('Pending invitation revoked.');
+        await loadWorkspace({ preserveNotice: true });
+      } catch (error) {
+        setActionError(getErrorMessage(error));
+        await loadWorkspace({ preserveNotice: true });
+      } finally {
+        setRevokingMemberId(null);
+      }
+    },
+    [isInviting, loadState, loadWorkspace, revokingMemberId, slug],
+  );
+
   const detailHref = `/competitions/${encodeURIComponent(slug)}`;
 
   if (loadState.status === 'loading') {
@@ -440,6 +516,15 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
   const pendingInvites =
     teamDetail?.viewerAccess === 'MEMBER' ? (teamDetail.pendingInvites ?? []) : [];
   const reservedCapacity = acceptedMembers.length + pendingInvites.length;
+  const isLeader =
+    teamDetail?.viewerAccess === 'MEMBER' &&
+    Boolean(user?.id) &&
+    user?.id === teamDetail.team.leaderId;
+  const canLeaderManageInvites =
+    isLeader && teamDetail?.team.status === 'FORMING' && isRegistrationOpen;
+  const isRosterFull =
+    teamDetail !== null && reservedCapacity >= teamDetail.team.competition.maxTeamSize;
+  const isInviteMutationBusy = isInviting || revokingMemberId !== null;
 
   return (
     <div className="space-y-6">
@@ -607,7 +692,46 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
             <CardHeader>
               <CardTitle className="th-h3">Pending Invitations</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
+              {canLeaderManageInvites ? (
+                <div className="space-y-3 rounded-md border border-border bg-muted/20 p-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="invite-username"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Invite member by username
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        id="invite-username"
+                        value={inviteUsername}
+                        maxLength={30}
+                        disabled={isInviteMutationBusy || isRosterFull}
+                        placeholder="username"
+                        className="max-w-xs"
+                        onChange={(event) => setInviteUsername(event.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isInviteMutationBusy || isRosterFull}
+                        onClick={() => void handleInviteMember()}
+                      >
+                        {isInviting ? 'Inviting...' : 'Send Invite'}
+                      </Button>
+                    </div>
+                  </div>
+                  {isRosterFull ? (
+                    <p className="text-xs text-muted-foreground">
+                      Team capacity is full ({reservedCapacity} /{' '}
+                      {teamDetail.team.competition.maxTeamSize}). Revoke a pending invitation to
+                      invite another member.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
               {pendingInvites.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No pending invitations.</p>
               ) : (
@@ -623,7 +747,20 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
                           Invited: {formatUtcTimestamp(invite.invitedAt)}
                         </p>
                       </div>
-                      <Badge variant="outline">{invite.status}</Badge>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline">{invite.status}</Badge>
+                        {canLeaderManageInvites ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isInviteMutationBusy}
+                            onClick={() => void handleRevokeInvite(invite.id)}
+                          >
+                            {revokingMemberId === invite.id ? 'Revoking...' : 'Revoke'}
+                          </Button>
+                        ) : null}
+                      </div>
                     </li>
                   ))}
                 </ul>

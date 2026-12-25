@@ -81,3 +81,32 @@ export async function getCompetitionTeamDetails(
   );
   return response.data;
 }
+
+export async function inviteCompetitionTeamMember(
+  slug: string,
+  teamId: string,
+  input: { username: string },
+): Promise<CompetitionTeamMemberResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ member: CompetitionTeamMemberResponse }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/invites`,
+    {
+      method: 'POST',
+      body: { username: input.username.trim().toLowerCase() },
+    },
+  );
+  return response.data.member;
+}
+
+export async function revokeCompetitionTeamInvite(
+  slug: string,
+  teamId: string,
+  memberId: string,
+): Promise<CompetitionTeamMemberResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ member: CompetitionTeamMemberResponse }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/invites/${encodeURIComponent(memberId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  return response.data.member;
+}
