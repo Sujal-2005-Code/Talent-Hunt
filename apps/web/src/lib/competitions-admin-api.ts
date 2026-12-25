@@ -150,6 +150,105 @@ export async function lockAdminCompetitionSubmissions(
   return response.data;
 }
 
+export interface EvaluationCriterionItem {
+  id: string;
+  competitionId: string;
+  name: string;
+  description: string | null;
+  maxScore: number;
+  weightBps: number;
+  sortOrder: number;
+  isRequired: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompetitionRubricListResponse {
+  competitionId: string;
+  criteria: EvaluationCriterionItem[];
+  totalActiveWeightBps: number;
+  isFrozen: boolean;
+}
+
+export interface CompetitionRubricMutationResponse {
+  criterion: EvaluationCriterionItem;
+  totalActiveWeightBps: number;
+}
+
+export interface CreateEvaluationCriterionInput {
+  name: string;
+  description?: string | null;
+  maxScore: number;
+  weightBps: number;
+  sortOrder?: number;
+  isRequired?: boolean;
+}
+
+export interface UpdateEvaluationCriterionInput {
+  name?: string;
+  description?: string | null;
+  maxScore?: number;
+  weightBps?: number;
+  sortOrder?: number;
+  isRequired?: boolean;
+}
+
+export async function listAdminCompetitionCriteria(
+  competitionId: string,
+): Promise<CompetitionRubricListResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<CompetitionRubricListResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/criteria`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data;
+}
+
+export async function createAdminCompetitionCriterion(
+  competitionId: string,
+  input: CreateEvaluationCriterionInput,
+): Promise<CompetitionRubricMutationResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<CompetitionRubricMutationResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/criteria`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  );
+  return response.data;
+}
+
+export async function updateAdminCompetitionCriterion(
+  competitionId: string,
+  criterionId: string,
+  input: UpdateEvaluationCriterionInput,
+): Promise<CompetitionRubricMutationResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<CompetitionRubricMutationResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/criteria/${encodeURIComponent(criterionId)}`,
+    {
+      method: 'PATCH',
+      body: input,
+    },
+  );
+  return response.data;
+}
+
+export async function deactivateAdminCompetitionCriterion(
+  competitionId: string,
+  criterionId: string,
+): Promise<CompetitionRubricMutationResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<CompetitionRubricMutationResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/criteria/${encodeURIComponent(criterionId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  return response.data;
+}
+
 export async function listAdminCompetitionSubmissions(
   competitionId: string,
   params?: ListAdminSubmissionsParams,

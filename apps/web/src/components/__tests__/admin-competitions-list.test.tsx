@@ -155,6 +155,14 @@ describe('Admin Competition Listing (/admin/competitions)', () => {
       '/admin/competitions/comp_completed_2/submissions',
     );
 
+    const rubricLinks = screen.getAllByRole('link', { name: 'Rubric' });
+    expect(rubricLinks).toHaveLength(2);
+    expect(rubricLinks[0]).toHaveAttribute(
+      'href',
+      '/admin/competitions/comp%20draft%2F1%3Fx%3D2/criteria',
+    );
+    expect(rubricLinks[1]).toHaveAttribute('href', '/admin/competitions/comp_completed_2/criteria');
+
     const adminCall = fetchSpy.mock.calls.find(([url]) =>
       String(url).includes('/api/admin/competitions'),
     );

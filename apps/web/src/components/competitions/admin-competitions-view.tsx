@@ -151,6 +151,13 @@ function AdminCompetitionsContent() {
                   <div className="flex flex-wrap items-center gap-2">
                     <Button variant="outline" size="sm" asChild>
                       <Link
+                        href={`/admin/competitions/${encodeURIComponent(competition.id)}/criteria`}
+                      >
+                        Rubric
+                      </Link>
+                    </Button>
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
                         href={`/admin/competitions/${encodeURIComponent(competition.id)}/submissions`}
                       >
                         Submissions
