@@ -37,8 +37,11 @@ import {
   createCompetitionTeam,
   getCompetitionTeamDetails,
   inviteCompetitionTeamMember,
+  leaveCompetitionTeam,
   registerCompetitionTeam,
+  removeCompetitionTeamMember,
   revokeCompetitionTeamInvite,
+  transferCompetitionTeamLeadership,
   withdrawCompetitionTeam,
 } from '@/lib/competitions-teams-api';
 import { ApiError, getErrorMessage } from '@/lib/errors';
@@ -129,6 +132,16 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
   const [isWithdrawingTeam, setIsWithdrawingTeam] = React.useState(false);
   const [withdrawConfirmOpen, setWithdrawConfirmOpen] = React.useState(false);
   const [withdrawReason, setWithdrawReason] = React.useState('');
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = React.useState(false);
+  const [isLeavingTeam, setIsLeavingTeam] = React.useState(false);
+  const [removeTarget, setRemoveTarget] = React.useState<CompetitionTeamMemberResponse | null>(
+    null,
+  );
+  const [removingUserId, setRemovingUserId] = React.useState<string | null>(null);
+  const [transferTarget, setTransferTarget] = React.useState<CompetitionTeamMemberResponse | null>(
+    null,
+  );
+  const [transferringToUserId, setTransferringToUserId] = React.useState<string | null>(null);
   const [actionNotice, setActionNotice] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
@@ -529,6 +542,153 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
     withdrawReason,
   ]);
 
+  const handleConfirmLeaveTeam = React.useCallback(async () => {
+    if (
+      isInviting ||
+      revokingMemberId !== null ||
+      isRegisteringTeam ||
+      isWithdrawingTeam ||
+      isLeavingTeam ||
+      removingUserId !== null ||
+      transferringToUserId !== null ||
+      loadState.status !== 'ready' ||
+      !loadState.teamDetail ||
+      loadState.teamDetail.viewerAccess !== 'MEMBER'
+    ) {
+      return;
+    }
+
+    const leftTeamName = loadState.teamDetail.team.name;
+    setIsLeavingTeam(true);
+    setActionError(null);
+    setActionNotice(null);
+
+    try {
+      await leaveCompetitionTeam(slug, loadState.teamDetail.team.id);
+      setLeaveConfirmOpen(false);
+      setLoadState((prev) =>
+        prev.status === 'ready' ? { ...prev, teamDetail: null, evaluatedAtMs: Date.now() } : prev,
+      );
+      setActionNotice(`You have left team "${leftTeamName}".`);
+      await loadWorkspace({ preserveNotice: true });
+    } catch (error) {
+      setLeaveConfirmOpen(false);
+      setActionError(getErrorMessage(error));
+      await loadWorkspace({ preserveNotice: true });
+    } finally {
+      setIsLeavingTeam(false);
+    }
+  }, [
+    isInviting,
+    isLeavingTeam,
+    isRegisteringTeam,
+    isWithdrawingTeam,
+    loadState,
+    loadWorkspace,
+    removingUserId,
+    revokingMemberId,
+    slug,
+    transferringToUserId,
+  ]);
+
+  const handleConfirmRemoveMember = React.useCallback(async () => {
+    if (
+      !removeTarget ||
+      isInviting ||
+      revokingMemberId !== null ||
+      isRegisteringTeam ||
+      isWithdrawingTeam ||
+      isLeavingTeam ||
+      removingUserId !== null ||
+      transferringToUserId !== null ||
+      loadState.status !== 'ready' ||
+      !loadState.teamDetail ||
+      loadState.teamDetail.viewerAccess !== 'MEMBER'
+    ) {
+      return;
+    }
+
+    setRemovingUserId(removeTarget.userId);
+    setActionError(null);
+    setActionNotice(null);
+
+    try {
+      await removeCompetitionTeamMember(slug, loadState.teamDetail.team.id, removeTarget.userId);
+      const removedLabel = formatMemberName(removeTarget);
+      setRemoveTarget(null);
+      setActionNotice(`Removed ${removedLabel} from the team.`);
+      await loadWorkspace({ preserveNotice: true });
+    } catch (error) {
+      setRemoveTarget(null);
+      setActionError(getErrorMessage(error));
+      await loadWorkspace({ preserveNotice: true });
+    } finally {
+      setRemovingUserId(null);
+    }
+  }, [
+    isInviting,
+    isLeavingTeam,
+    isRegisteringTeam,
+    isWithdrawingTeam,
+    loadState,
+    loadWorkspace,
+    removeTarget,
+    removingUserId,
+    revokingMemberId,
+    slug,
+    transferringToUserId,
+  ]);
+
+  const handleConfirmTransferLeadership = React.useCallback(async () => {
+    if (
+      !transferTarget ||
+      isInviting ||
+      revokingMemberId !== null ||
+      isRegisteringTeam ||
+      isWithdrawingTeam ||
+      isLeavingTeam ||
+      removingUserId !== null ||
+      transferringToUserId !== null ||
+      loadState.status !== 'ready' ||
+      !loadState.teamDetail ||
+      loadState.teamDetail.viewerAccess !== 'MEMBER'
+    ) {
+      return;
+    }
+
+    setTransferringToUserId(transferTarget.userId);
+    setActionError(null);
+    setActionNotice(null);
+
+    try {
+      await transferCompetitionTeamLeadership(slug, loadState.teamDetail.team.id, {
+        targetUserId: transferTarget.userId,
+      });
+      const targetLabel = formatMemberName(transferTarget);
+      setTransferTarget(null);
+      setActionNotice(`Leadership transferred to ${targetLabel}.`);
+      await loadWorkspace({ preserveNotice: true });
+    } catch (error) {
+      setTransferTarget(null);
+      setActionError(getErrorMessage(error));
+      await loadWorkspace({ preserveNotice: true });
+    } finally {
+      setTransferringToUserId(null);
+    }
+  }, [
+    isInviting,
+    isLeavingTeam,
+    isRegisteringTeam,
+    isWithdrawingTeam,
+    loadState,
+    loadWorkspace,
+    removingUserId,
+    revokingMemberId,
+    slug,
+    transferTarget,
+    transferringToUserId,
+  ]);
+
   const detailHref = `/competitions/${encodeURIComponent(slug)}`;
 
   if (loadState.status === 'loading') {
@@ -628,8 +788,23 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
   const isRosterFull =
     teamDetail !== null && reservedCapacity >= teamDetail.team.competition.maxTeamSize;
   const isInviteMutationBusy =
-    isInviting || revokingMemberId !== null || isRegisteringTeam || isWithdrawingTeam;
+    isInviting ||
+    revokingMemberId !== null ||
+    isRegisteringTeam ||
+    isWithdrawingTeam ||
+    isLeavingTeam ||
+    removingUserId !== null ||
+    transferringToUserId !== null;
   const isTeamActionBusy = isInviteMutationBusy;
+  const canManageRoster =
+    teamDetail?.viewerAccess === 'MEMBER' &&
+    competition.status === 'PUBLISHED' &&
+    (teamDetail.team.status === 'FORMING' || teamDetail.team.status === 'WITHDRAWN') &&
+    !Number.isNaN(regEndMs) &&
+    evaluatedAtMs < regEndMs;
+  const nonLeaderAcceptedMembers = acceptedMembers.filter(
+    (member) => member.userId !== teamDetail?.team.leaderId && member.role !== 'LEADER',
+  );
 
   let registerUnavailableReason: string | null = null;
   if (teamDetail?.viewerAccess === 'MEMBER' && teamDetail.team.status === 'FORMING') {
@@ -837,13 +1012,20 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
             <CardHeader>
               <CardTitle className="th-h3">Accepted Roster</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
+              {canManageRoster && isLeader && nonLeaderAcceptedMembers.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Leadership transfer and member removal require at least one other accepted member
+                  on the team.
+                </p>
+              ) : null}
+
               {acceptedMembers.length === 0 ? (
                 <p className="text-sm text-muted-foreground">No accepted members.</p>
               ) : (
                 <ul className="space-y-2">
                   {acceptedMembers.map((member) => {
-                    const isLeader =
+                    const isMemberLeader =
                       member.userId === teamDetail.team.leaderId || member.role === 'LEADER';
                     return (
                       <li
@@ -853,17 +1035,55 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
                         <span className="font-medium text-foreground">
                           {formatMemberName(member)}
                         </span>
-                        <div className="flex items-center gap-2">
-                          <Badge variant={isLeader ? 'default' : 'outline'}>
-                            {isLeader ? 'LEADER' : member.role}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={isMemberLeader ? 'default' : 'outline'}>
+                            {isMemberLeader ? 'LEADER' : member.role}
                           </Badge>
                           <Badge variant="outline">{member.status}</Badge>
+                          {canManageRoster && isLeader && !isMemberLeader ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={isTeamActionBusy}
+                                onClick={() => setTransferTarget(member)}
+                              >
+                                {transferringToUserId === member.userId
+                                  ? 'Transferring...'
+                                  : 'Transfer Leadership'}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={isTeamActionBusy}
+                                onClick={() => setRemoveTarget(member)}
+                              >
+                                {removingUserId === member.userId ? 'Removing...' : 'Remove Member'}
+                              </Button>
+                            </>
+                          ) : null}
                         </div>
                       </li>
                     );
                   })}
                 </ul>
               )}
+
+              {canManageRoster && !isLeader ? (
+                <div className="border-t border-border pt-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isTeamActionBusy}
+                    onClick={() => setLeaveConfirmOpen(true)}
+                  >
+                    {isLeavingTeam ? 'Leaving...' : 'Leave Team'}
+                  </Button>
+                </div>
+              ) : null}
             </CardContent>
           </Card>
 
@@ -989,6 +1209,104 @@ function TeamParticipationContent({ slug }: TeamParticipationManagerProps) {
               onClick={() => void handleConfirmWithdrawTeam()}
             >
               {isWithdrawingTeam ? 'Withdrawing...' : 'Confirm Withdrawal'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={leaveConfirmOpen}
+        onOpenChange={(open) => !isLeavingTeam && setLeaveConfirmOpen(open)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Leave Team</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to leave this team? You will lose access to the team workspace
+              unless invited again.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isLeavingTeam}
+              onClick={() => setLeaveConfirmOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isLeavingTeam}
+              onClick={() => void handleConfirmLeaveTeam()}
+            >
+              {isLeavingTeam ? 'Leaving...' : 'Confirm Leave'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={removeTarget !== null}
+        onOpenChange={(open) => !open && removingUserId === null && setRemoveTarget(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Remove Member</DialogTitle>
+            <DialogDescription>
+              {removeTarget
+                ? `Remove ${formatMemberName(removeTarget)} from this team?`
+                : 'Remove this member from the team?'}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={removingUserId !== null}
+              onClick={() => setRemoveTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={removingUserId !== null}
+              onClick={() => void handleConfirmRemoveMember()}
+            >
+              {removingUserId !== null ? 'Removing...' : 'Confirm Removal'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={transferTarget !== null}
+        onOpenChange={(open) => !open && transferringToUserId === null && setTransferTarget(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Leadership Transfer</DialogTitle>
+            <DialogDescription>
+              {transferTarget
+                ? `Transfer team leadership to ${formatMemberName(transferTarget)}? You will become a regular member.`
+                : 'Transfer team leadership?'}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={transferringToUserId !== null}
+              onClick={() => setTransferTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={transferringToUserId !== null}
+              onClick={() => void handleConfirmTransferLeadership()}
+            >
+              {transferringToUserId !== null ? 'Transferring...' : 'Confirm Transfer'}
             </Button>
           </DialogFooter>
         </DialogContent>

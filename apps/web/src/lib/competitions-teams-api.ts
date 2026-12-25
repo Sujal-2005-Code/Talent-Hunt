@@ -162,3 +162,46 @@ export async function withdrawCompetitionTeam(
   });
   return response.data;
 }
+
+export async function leaveCompetitionTeam(
+  slug: string,
+  teamId: string,
+): Promise<CompetitionTeamMemberResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ member: CompetitionTeamMemberResponse }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/leave`,
+    {
+      method: 'POST',
+      body: {},
+    },
+  );
+  return response.data.member;
+}
+
+export async function removeCompetitionTeamMember(
+  slug: string,
+  teamId: string,
+  userId: string,
+): Promise<CompetitionTeamMemberResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ member: CompetitionTeamMemberResponse }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  return response.data.member;
+}
+
+export async function transferCompetitionTeamLeadership(
+  slug: string,
+  teamId: string,
+  input: { targetUserId: string },
+): Promise<CompetitionTeamSummaryResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ team: CompetitionTeamSummaryResponse }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/transfer-leadership`,
+    {
+      method: 'POST',
+      body: { targetUserId: input.targetUserId.trim() },
+    },
+  );
+  return response.data.team;
+}

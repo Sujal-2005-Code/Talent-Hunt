@@ -58,6 +58,9 @@ function mockTeamWorkspaceFetch(options: {
   onRevoke?: (url: string) => Response | Promise<Response>;
   onRegister?: (url: string) => Response | Promise<Response>;
   onWithdraw?: (url: string, init?: RequestInit) => Response | Promise<Response>;
+  onLeave?: (url: string) => Response | Promise<Response>;
+  onRemoveMember?: (url: string) => Response | Promise<Response>;
+  onTransferLeadership?: (url: string, init?: RequestInit) => Response | Promise<Response>;
 }) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input);
@@ -100,6 +103,18 @@ function mockTeamWorkspaceFetch(options: {
     if (url.endsWith('/withdraw') && init?.method === 'POST') {
       if (!options.onWithdraw) throw new Error(`Unexpected withdraw fetch: ${url}`);
       return options.onWithdraw(url, init);
+    }
+    if (url.endsWith('/leave') && init?.method === 'POST') {
+      if (!options.onLeave) throw new Error(`Unexpected leave fetch: ${url}`);
+      return options.onLeave(url);
+    }
+    if (url.includes('/members/') && init?.method === 'DELETE') {
+      if (!options.onRemoveMember) throw new Error(`Unexpected removeMember fetch: ${url}`);
+      return options.onRemoveMember(url);
+    }
+    if (url.endsWith('/transfer-leadership') && init?.method === 'POST') {
+      if (!options.onTransferLeadership) throw new Error(`Unexpected transfer fetch: ${url}`);
+      return options.onTransferLeadership(url, init);
     }
     if (url.includes('/teams/') && init?.method === 'GET') {
       if (!options.onGetTeam) throw new Error(`Unexpected getTeam fetch: ${url}`);
@@ -1337,5 +1352,1059 @@ describe('Team Creation & Roster Workspace (/competitions/[slug]/team)', () => {
       await screen.findByText('Withdrawal is closed after the registration deadline.'),
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Withdraw Team' })).not.toBeInTheDocument();
+  });
+
+  it('allows non-leader accepted member to leave team with confirmation and refreshes without re-fetching team detail', async () => {
+    const user = userEvent.setup();
+    let leftTeam = false;
+    let getTeamCount = 0;
+
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_member' }),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: leftTeam
+                ? []
+                : [
+                    {
+                      id: 'tm_member',
+                      role: 'MEMBER',
+                      status: 'ACCEPTED',
+                      respondedAt: '2026-12-25T10:00:00.000Z',
+                      team: {
+                        id: 'team_1',
+                        name: 'Leaveable Squad',
+                        status: 'FORMING',
+                        competition: {
+                          id: 'comp_team_1',
+                          slug: 'winter-team-open',
+                          title: 'Winter Team Open',
+                        },
+                      },
+                    },
+                  ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () => {
+        getTeamCount += 1;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Leaveable Squad',
+                leaderId: 'leader_1',
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: [
+                {
+                  id: 'tm_leader',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'leader_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:00:00.000Z',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                  user: { id: 'leader_1', username: 'leader1', displayName: 'Leader One' },
+                },
+                {
+                  id: 'tm_member',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: '2026-12-25T10:06:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                  user: { id: 'talent_member', username: 'member1', displayName: 'Member One' },
+                },
+              ],
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onLeave: () => {
+        leftTeam = true;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              member: {
+                id: 'tm_member',
+                teamId: 'team_1',
+                competitionId: 'comp_team_1',
+                userId: 'talent_member',
+                role: 'MEMBER',
+                status: 'LEFT',
+                invitedAt: '2026-12-25T10:05:00.000Z',
+                respondedAt: '2026-12-25T10:06:00.000Z',
+                leftAt: '2026-12-25T11:40:00.000Z',
+                removedAt: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Leave Team' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm Leave' }));
+
+    expect(await screen.findByText('You have left team "Leaveable Squad".')).toBeInTheDocument();
+    expect(await screen.findByText('Create Competition Team')).toBeInTheDocument();
+    expect(getTeamCount).toBe(1);
+  });
+
+  it('supports leader remove member, stale-member refresh, leadership transfer role swap, and hides controls on REGISTERED or expired teams', async () => {
+    const user = userEvent.setup();
+    let leaderId = 'talent_1';
+    let removeAttempt = 0;
+    let members = [
+      {
+        id: 'tm_1',
+        teamId: 'team_1',
+        competitionId: 'comp_team_1',
+        userId: 'talent_1',
+        role: 'LEADER',
+        status: 'ACCEPTED',
+        invitedAt: '2026-12-25T10:00:00.000Z',
+        respondedAt: '2026-12-25T10:00:00.000Z',
+        leftAt: null,
+        removedAt: null,
+        user: { id: 'talent_1', username: 'leader1', displayName: 'Leader One' },
+      },
+      {
+        id: 'tm_2',
+        teamId: 'team_1',
+        competitionId: 'comp_team_1',
+        userId: 'talent_2',
+        role: 'MEMBER',
+        status: 'ACCEPTED',
+        invitedAt: '2026-12-25T10:05:00.000Z',
+        respondedAt: '2026-12-25T10:06:00.000Z',
+        leftAt: null,
+        removedAt: null,
+        user: { id: 'talent_2', username: 'member2', displayName: 'Member Two' },
+      },
+      {
+        id: 'tm_3',
+        teamId: 'team_1',
+        competitionId: 'comp_team_1',
+        userId: 'talent_3',
+        role: 'MEMBER',
+        status: 'ACCEPTED',
+        invitedAt: '2026-12-25T10:07:00.000Z',
+        respondedAt: '2026-12-25T10:08:00.000Z',
+        leftAt: null,
+        removedAt: null,
+        user: { id: 'talent_3', username: 'member3', displayName: 'Member Three' },
+      },
+    ];
+
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_1' }),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_1',
+                  role: leaderId === 'talent_1' ? 'LEADER' : 'MEMBER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Roster Squad',
+                    status: 'FORMING',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Roster Squad',
+                leaderId,
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: members,
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onRemoveMember: () => {
+        removeAttempt += 1;
+        if (removeAttempt === 1) {
+          members = members.filter((m) => m.userId !== 'talent_2');
+          return new Response(JSON.stringify({ message: 'Accepted team member not found.' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        members = members.filter((m) => m.userId !== 'talent_3');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              member: {
+                id: 'tm_3',
+                teamId: 'team_1',
+                competitionId: 'comp_team_1',
+                userId: 'talent_3',
+                role: 'MEMBER',
+                status: 'REMOVED',
+                invitedAt: '2026-12-25T10:07:00.000Z',
+                respondedAt: '2026-12-25T10:08:00.000Z',
+                leftAt: null,
+                removedAt: '2026-12-25T11:42:00.000Z',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onTransferLeadership: () => {
+        leaderId = 'talent_3';
+        members = members.map((m) => ({
+          ...m,
+          role: m.userId === 'talent_3' ? 'LEADER' : 'MEMBER',
+        }));
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Roster Squad',
+                leaderId: 'talent_3',
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    const firstRender = render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    // 1) Stale remove returns 404 -> preserves error and refreshes roster
+    const removeButtons = await screen.findAllByRole('button', { name: 'Remove Member' });
+    await user.click(removeButtons[0]!);
+    expect(screen.getByText('Remove Member Two (@member2) from this team?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm Removal' }));
+
+    expect(await screen.findByText('Accepted team member not found.')).toBeInTheDocument();
+    expect(screen.queryByText('Member Two (@member2)')).not.toBeInTheDocument();
+
+    // 2) Transfer leadership to Member Three -> role swaps and former leader sees Leave Team
+    await user.click(screen.getByRole('button', { name: 'Transfer Leadership' }));
+    expect(
+      screen.getByText(/Transfer team leadership to Member Three \(@member3\)\?/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm Transfer' }));
+
+    expect(
+      await screen.findByText('Leadership transferred to Member Three (@member3).'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Transfer Leadership' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Leave Team' })).toBeInTheDocument();
+    firstRender.unmount();
+    vi.restoreAllMocks();
+
+    // 3) REGISTERED team hides all roster management controls
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_1' }),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Registered Squad',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Registered Squad',
+                leaderId: 'talent_1',
+                status: 'REGISTERED',
+                registeredAt: '2026-12-25T11:00:00.000Z',
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: members,
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText('Registered Squad')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Member' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Transfer Leadership' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Leave Team' })).not.toBeInTheDocument();
+  });
+
+  it('allows non-leader accepted member to leave team with confirmation and refreshes without re-fetching team detail', async () => {
+    const user = userEvent.setup();
+    let leftTeam = false;
+    let getTeamCount = 0;
+
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_member' }),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: leftTeam
+                ? []
+                : [
+                    {
+                      id: 'tm_member',
+                      role: 'MEMBER',
+                      status: 'ACCEPTED',
+                      respondedAt: '2026-12-25T10:00:00.000Z',
+                      team: {
+                        id: 'team_1',
+                        name: 'Leaveable Squad',
+                        status: 'FORMING',
+                        competition: {
+                          id: 'comp_team_1',
+                          slug: 'winter-team-open',
+                          title: 'Winter Team Open',
+                        },
+                      },
+                    },
+                  ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () => {
+        getTeamCount += 1;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Leaveable Squad',
+                leaderId: 'leader_1',
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: [
+                {
+                  id: 'tm_leader',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'leader_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:00:00.000Z',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                  user: { id: 'leader_1', username: 'leader1', displayName: 'Leader One' },
+                },
+                {
+                  id: 'tm_member',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: '2026-12-25T10:06:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                  user: { id: 'talent_member', username: 'member1', displayName: 'Member One' },
+                },
+              ],
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onLeave: () => {
+        leftTeam = true;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              member: {
+                id: 'tm_member',
+                teamId: 'team_1',
+                competitionId: 'comp_team_1',
+                userId: 'talent_member',
+                role: 'MEMBER',
+                status: 'LEFT',
+                invitedAt: '2026-12-25T10:05:00.000Z',
+                respondedAt: '2026-12-25T10:06:00.000Z',
+                leftAt: '2026-12-25T11:40:00.000Z',
+                removedAt: null,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Leave Team' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm Leave' }));
+
+    expect(await screen.findByText('You have left team "Leaveable Squad".')).toBeInTheDocument();
+    expect(await screen.findByText('Create Competition Team')).toBeInTheDocument();
+    expect(getTeamCount).toBe(1);
+  });
+
+  it('supports leader remove member, stale-member refresh, leadership transfer role swap, and hides controls on REGISTERED or expired teams', async () => {
+    const user = userEvent.setup();
+    let leaderId = 'talent_1';
+    let removeAttempt = 0;
+    let members = [
+      {
+        id: 'tm_1',
+        teamId: 'team_1',
+        competitionId: 'comp_team_1',
+        userId: 'talent_1',
+        role: 'LEADER',
+        status: 'ACCEPTED',
+        invitedAt: '2026-12-25T10:00:00.000Z',
+        respondedAt: '2026-12-25T10:00:00.000Z',
+        leftAt: null,
+        removedAt: null,
+        user: { id: 'talent_1', username: 'leader1', displayName: 'Leader One' },
+      },
+      {
+        id: 'tm_2',
+        teamId: 'team_1',
+        competitionId: 'comp_team_1',
+        userId: 'talent_2',
+        role: 'MEMBER',
+        status: 'ACCEPTED',
+        invitedAt: '2026-12-25T10:05:00.000Z',
+        respondedAt: '2026-12-25T10:06:00.000Z',
+        leftAt: null,
+        removedAt: null,
+        user: { id: 'talent_2', username: 'member2', displayName: 'Member Two' },
+      },
+      {
+        id: 'tm_3',
+        teamId: 'team_1',
+        competitionId: 'comp_team_1',
+        userId: 'talent_3',
+        role: 'MEMBER',
+        status: 'ACCEPTED',
+        invitedAt: '2026-12-25T10:07:00.000Z',
+        respondedAt: '2026-12-25T10:08:00.000Z',
+        leftAt: null,
+        removedAt: null,
+        user: { id: 'talent_3', username: 'member3', displayName: 'Member Three' },
+      },
+    ];
+
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_1' }),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_1',
+                  role: leaderId === 'talent_1' ? 'LEADER' : 'MEMBER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Roster Squad',
+                    status: 'FORMING',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Roster Squad',
+                leaderId,
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: members,
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onRemoveMember: () => {
+        removeAttempt += 1;
+        if (removeAttempt === 1) {
+          members = members.filter((m) => m.userId !== 'talent_2');
+          return new Response(JSON.stringify({ message: 'Accepted team member not found.' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        members = members.filter((m) => m.userId !== 'talent_3');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              member: {
+                id: 'tm_3',
+                teamId: 'team_1',
+                competitionId: 'comp_team_1',
+                userId: 'talent_3',
+                role: 'MEMBER',
+                status: 'REMOVED',
+                invitedAt: '2026-12-25T10:07:00.000Z',
+                respondedAt: '2026-12-25T10:08:00.000Z',
+                leftAt: null,
+                removedAt: '2026-12-25T11:42:00.000Z',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onTransferLeadership: () => {
+        leaderId = 'talent_3';
+        members = members.map((m) => ({
+          ...m,
+          role: m.userId === 'talent_3' ? 'LEADER' : 'MEMBER',
+        }));
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Roster Squad',
+                leaderId: 'talent_3',
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    const firstRender = render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    // 1) Stale remove returns 404 -> preserves error and refreshes roster
+    const removeButtons = await screen.findAllByRole('button', { name: 'Remove Member' });
+    await user.click(removeButtons[0]!);
+    expect(screen.getByText('Remove Member Two (@member2) from this team?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm Removal' }));
+
+    expect(await screen.findByText('Accepted team member not found.')).toBeInTheDocument();
+    expect(screen.queryByText('Member Two (@member2)')).not.toBeInTheDocument();
+
+    // 2) Transfer leadership to Member Three -> role swaps and former leader sees Leave Team
+    await user.click(screen.getByRole('button', { name: 'Transfer Leadership' }));
+    expect(
+      screen.getByText(/Transfer team leadership to Member Three \(@member3\)\?/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm Transfer' }));
+
+    expect(
+      await screen.findByText('Leadership transferred to Member Three (@member3).'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Transfer Leadership' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Leave Team' })).toBeInTheDocument();
+    firstRender.unmount();
+    vi.restoreAllMocks();
+
+    // 3) REGISTERED team hides all roster management controls
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_1' }),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Registered Squad',
+                    status: 'REGISTERED',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Registered Squad',
+                leaderId: 'talent_1',
+                status: 'REGISTERED',
+                registeredAt: '2026-12-25T11:00:00.000Z',
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: members,
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText('Registered Squad')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Member' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Transfer Leadership' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Leave Team' })).not.toBeInTheDocument();
+  });
+
+  it('hides roster management controls for FORMING teams after registrationEnd', async () => {
+    const pastEnd = new Date(Date.now() - 60_000).toISOString();
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_member' }),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { competition: makeCompetition({ registrationEnd: pastEnd }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Expired Forming Squad',
+                    status: 'FORMING',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Expired Forming Squad',
+                leaderId: 'leader_1',
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: [
+                {
+                  id: 'tm_leader',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'leader_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:00:00.000Z',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                },
+                {
+                  id: 'tm_member',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: '2026-12-25T10:06:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                },
+              ],
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('Expired Forming Squad')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Member' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Transfer Leadership' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Leave Team' })).not.toBeInTheDocument();
+  });
+
+  it('hides roster management controls for FORMING teams after registrationEnd', async () => {
+    const pastEnd = new Date(Date.now() - 60_000).toISOString();
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'talent_member' }),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { competition: makeCompetition({ registrationEnd: pastEnd }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Expired Forming Squad',
+                    status: 'FORMING',
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onGetTeam: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Expired Forming Squad',
+                leaderId: 'leader_1',
+                status: 'FORMING',
+                registeredAt: null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: [
+                {
+                  id: 'tm_leader',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'leader_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:00:00.000Z',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                },
+                {
+                  id: 'tm_member',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_member',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: '2026-12-25T10:06:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                },
+              ],
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    expect(await screen.findByText('Expired Forming Squad')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove Member' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Transfer Leadership' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Leave Team' })).not.toBeInTheDocument();
   });
 });
