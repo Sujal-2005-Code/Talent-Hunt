@@ -2607,4 +2607,138 @@ describe('Team Creation & Roster Workspace (/competitions/[slug]/team)', () => {
     expect(await screen.findByText('Forming Squad')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Manage Team Submission' })).not.toBeInTheDocument();
   });
+
+  it('refreshes the workspace and keeps the conflict notice visible when leader member removal returns 409', async () => {
+    const user = userEvent.setup();
+    let registrationsCalls = 0;
+    let teamDetailCalls = 0;
+    let currentStatus: 'FORMING' | 'REGISTERED' = 'FORMING';
+
+    mockTeamWorkspaceFetch({
+      authUser: buildTalentUser({ id: 'leader_1' }),
+      onDetail: () =>
+        new Response(JSON.stringify({ success: true, data: { competition: makeCompetition() } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      onMyRegistrations: () => {
+        registrationsCalls += 1;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              individualRegistrations: [],
+              teamMemberships: [
+                {
+                  id: 'tm_leader',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  team: {
+                    id: 'team_1',
+                    name: 'Conflict Squad',
+                    status: currentStatus,
+                    competition: {
+                      id: 'comp_team_1',
+                      slug: 'winter-team-open',
+                      title: 'Winter Team Open',
+                    },
+                  },
+                },
+              ],
+              incomingTeamInvitations: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onGetTeam: () => {
+        teamDetailCalls += 1;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              team: {
+                id: 'team_1',
+                competitionId: 'comp_team_1',
+                name: 'Conflict Squad',
+                leaderId: 'leader_1',
+                status: currentStatus,
+                registeredAt: currentStatus === 'REGISTERED' ? '2026-12-25T11:00:00.000Z' : null,
+                withdrawnAt: null,
+                createdAt: '2026-12-25T10:00:00.000Z',
+                competition: {
+                  id: 'comp_team_1',
+                  slug: 'winter-team-open',
+                  title: 'Winter Team Open',
+                  minTeamSize: 2,
+                  maxTeamSize: 4,
+                },
+              },
+              viewerAccess: 'MEMBER',
+              acceptedMembers: [
+                {
+                  id: 'tm_leader',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'leader_1',
+                  role: 'LEADER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:00:00.000Z',
+                  respondedAt: '2026-12-25T10:00:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                  user: { id: 'leader_1', username: 'leader1', displayName: 'Leader One' },
+                },
+                {
+                  id: 'tm_member_2',
+                  teamId: 'team_1',
+                  competitionId: 'comp_team_1',
+                  userId: 'talent_2',
+                  role: 'MEMBER',
+                  status: 'ACCEPTED',
+                  invitedAt: '2026-12-25T10:05:00.000Z',
+                  respondedAt: '2026-12-25T10:06:00.000Z',
+                  leftAt: null,
+                  removedAt: null,
+                  user: { id: 'talent_2', username: 'member2', displayName: 'Member Two' },
+                },
+              ],
+              pendingInvites: [],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+      onRemoveMember: () => {
+        currentStatus = 'REGISTERED';
+        return new Response(
+          JSON.stringify({ message: 'Team status changed before member removal.' }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+
+    render(
+      <AuthProvider>
+        <TeamParticipationManager slug="winter-team-open" />
+      </AuthProvider>,
+    );
+
+    const removeButton = await screen.findByRole('button', { name: 'Remove Member' });
+    expect(registrationsCalls).toBe(1);
+    expect(teamDetailCalls).toBe(1);
+
+    await user.click(removeButton);
+    expect(screen.getByText('Remove Member Two (@member2) from this team?')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Confirm Removal' }));
+
+    expect(await screen.findByRole('link', { name: 'Manage Team Submission' })).toBeInTheDocument();
+    expect(registrationsCalls).toBe(2);
+    expect(teamDetailCalls).toBe(2);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Team status changed before member removal.',
+    );
+    expect(screen.queryByRole('button', { name: 'Remove Member' })).not.toBeInTheDocument();
+  });
 });
