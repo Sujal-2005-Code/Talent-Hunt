@@ -158,6 +158,13 @@ function AdminCompetitionsContent() {
                     </Button>
                     <Button variant="outline" size="sm" asChild>
                       <Link
+                        href={`/admin/competitions/${encodeURIComponent(competition.id)}/judges`}
+                      >
+                        Judges
+                      </Link>
+                    </Button>
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
                         href={`/admin/competitions/${encodeURIComponent(competition.id)}/submissions`}
                       >
                         Submissions

@@ -194,6 +194,127 @@ export interface UpdateEvaluationCriterionInput {
   isRequired?: boolean;
 }
 
+export type CompetitionJudgeStatus = 'ACTIVE' | 'REMOVED';
+
+export interface CompetitionJudgeItem {
+  id: string;
+  competitionId: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  status: CompetitionJudgeStatus;
+  assignedById: string | null;
+  removedAt: string | null;
+  removedById: string | null;
+  removedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EligibleJudgeCandidate {
+  userId: string;
+  fullName: string;
+  email: string;
+  username: string | null;
+}
+
+export interface ListEligibleJudgesResponse {
+  judges: EligibleJudgeCandidate[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface ListEligibleJudgesParams {
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export async function getAdminCompetitionById(
+  competitionId: string,
+): Promise<AdminCompetitionSummary> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ competition: AdminCompetitionSummary }>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data.competition;
+}
+
+export async function listAdminCompetitionJudges(
+  competitionId: string,
+): Promise<{ judges: CompetitionJudgeItem[] }> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ judges: CompetitionJudgeItem[] }>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/judges`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data;
+}
+
+export async function listEligibleAdminJudges(
+  competitionId: string,
+  params?: ListEligibleJudgesParams,
+): Promise<ListEligibleJudgesResponse> {
+  const searchParams = new URLSearchParams();
+  if (params?.search !== undefined && params.search.trim().length > 0) {
+    searchParams.set('search', params.search.trim());
+  }
+  if (params?.page !== undefined) {
+    searchParams.set('page', String(params.page));
+  }
+  if (params?.limit !== undefined) {
+    searchParams.set('limit', String(params.limit));
+  }
+
+  const query = searchParams.toString();
+  const basePath = `/api/admin/competitions/${encodeURIComponent(competitionId)}/judges/eligible`;
+  const path = query.length > 0 ? `${basePath}?${query}` : basePath;
+  const response = await apiFetch<ApiSuccessEnvelope<ListEligibleJudgesResponse>>(path, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  return response.data;
+}
+
+export async function addAdminCompetitionJudge(
+  competitionId: string,
+  userId: string,
+): Promise<{ judge: CompetitionJudgeItem }> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ judge: CompetitionJudgeItem }>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/judges`,
+    {
+      method: 'POST',
+      body: { userId },
+    },
+  );
+  return response.data;
+}
+
+export async function removeAdminCompetitionJudge(
+  competitionId: string,
+  judgeUserId: string,
+  reason?: string,
+): Promise<{ judge: CompetitionJudgeItem }> {
+  const trimmedReason = reason?.trim();
+  const response = await apiFetch<ApiSuccessEnvelope<{ judge: CompetitionJudgeItem }>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/judges/${encodeURIComponent(judgeUserId)}`,
+    {
+      method: 'DELETE',
+      ...(trimmedReason ? { body: { reason: trimmedReason } } : {}),
+    },
+  );
+  return response.data;
+}
+
 export async function listAdminCompetitionCriteria(
   competitionId: string,
 ): Promise<CompetitionRubricListResponse> {
