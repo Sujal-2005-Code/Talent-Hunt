@@ -3,6 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { Trophy } from 'lucide-react';
+import { useAuth } from '@/components/auth/auth-provider';
 import { AppShell } from '@/components/layout/app-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -16,6 +17,7 @@ import {
   type PublicCompetitionsListResponse,
 } from '@/lib/competitions-public-api';
 import { getErrorMessage } from '@/lib/errors';
+import { isAuthorized } from '@/lib/rbac';
 
 type ViewState =
   | { status: 'loading' }
@@ -23,6 +25,10 @@ type ViewState =
   | { status: 'ready'; data: PublicCompetitionsListResponse };
 
 export function PublicCompetitionsView() {
+  const { status: authStatus, user } = useAuth();
+  const canViewMyRegistrations =
+    authStatus === 'authenticated' &&
+    isAuthorized(user, { roles: ['TALENT'], permissions: ['competition:participate'] });
   const [page, setPage] = React.useState(1);
   const [state, setState] = React.useState<ViewState>({ status: 'loading' });
 
@@ -69,14 +75,23 @@ export function PublicCompetitionsView() {
         <div className="space-y-6">
           <Card>
             <CardHeader className="space-y-2">
-              <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Talent Arena
-              </span>
-              <CardTitle className="th-h1">Competitions</CardTitle>
-              <CardDescription>
-                Browse published and completed Talent Hunt competitions. Official standings are
-                linked once results are finalized.
-              </CardDescription>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-2">
+                  <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                    Talent Arena
+                  </span>
+                  <CardTitle className="th-h1">Competitions</CardTitle>
+                  <CardDescription>
+                    Browse published and completed Talent Hunt competitions. Official standings are
+                    linked once results are finalized.
+                  </CardDescription>
+                </div>
+                {canViewMyRegistrations ? (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href="/competitions/registrations">My Registrations</Link>
+                  </Button>
+                ) : null}
+              </div>
             </CardHeader>
           </Card>
 

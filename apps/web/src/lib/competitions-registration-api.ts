@@ -28,6 +28,24 @@ export interface IndividualRegistrationSummary {
   };
 }
 
+export interface IncomingTeamInvitation {
+  id: string;
+  role: 'LEADER' | 'MEMBER';
+  status: 'INVITED';
+  invitedAt: string;
+  team: {
+    id: string;
+    name: string;
+    status: 'FORMING' | 'REGISTERED' | 'WITHDRAWN';
+    competition: {
+      id: string;
+      slug: string;
+      title: string;
+      registrationEnd: string;
+    };
+  };
+}
+
 export interface MyRegistrationsResponse {
   individualRegistrations: IndividualRegistrationSummary[];
   teamMemberships: Array<{
@@ -46,6 +64,20 @@ export interface MyRegistrationsResponse {
       };
     };
   }>;
+  incomingTeamInvitations?: IncomingTeamInvitation[];
+}
+
+export interface TeamInvitationResponseMember {
+  id: string;
+  teamId: string;
+  competitionId: string;
+  userId: string;
+  role: 'LEADER' | 'MEMBER';
+  status: 'INVITED' | 'ACCEPTED' | 'DECLINED' | 'LEFT' | 'REMOVED';
+  invitedAt: string;
+  respondedAt: string | null;
+  leftAt: string | null;
+  removedAt: string | null;
 }
 
 export interface IndividualRegistrationMutationResponse {
@@ -104,4 +136,40 @@ export async function withdrawIndividual(
     body: payload,
   });
   return response.data.registration;
+}
+
+export async function acceptTeamInvitation(
+  slug: string,
+  teamId: string,
+): Promise<{
+  member: TeamInvitationResponseMember;
+  declinedCompetingInviteCount: number;
+}> {
+  const response = await apiFetch<
+    ApiSuccessEnvelope<{
+      member: TeamInvitationResponseMember;
+      declinedCompetingInviteCount: number;
+    }>
+  >(
+    `/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/invites/accept`,
+    {
+      method: 'POST',
+      body: {},
+    },
+  );
+  return response.data;
+}
+
+export async function declineTeamInvitation(
+  slug: string,
+  teamId: string,
+): Promise<{ member: TeamInvitationResponseMember }> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ member: TeamInvitationResponseMember }>>(
+    `/api/competitions/${encodeURIComponent(slug)}/teams/${encodeURIComponent(teamId)}/invites/decline`,
+    {
+      method: 'POST',
+      body: {},
+    },
+  );
+  return response.data;
 }

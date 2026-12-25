@@ -1,7 +1,7 @@
 import { apiFetch } from '@/lib/api-client';
 
 export type CompetitionStatus = 'DRAFT' | 'PUBLISHED' | 'COMPLETED' | 'CANCELLED' | 'ARCHIVED';
-export type CompetitionParticipationMode = 'INDIVIDUAL' | 'TEAM';
+export type CompetitionParticipationMode = 'INDIVIDUAL' | 'TEAM' | 'BOTH';
 
 export type ResultsPublicationBlockerCode =
   | 'COMPETITION_NOT_PUBLISHED'
