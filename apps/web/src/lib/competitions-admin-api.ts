@@ -423,6 +423,63 @@ export async function removeAdminSubmissionJudge(
   return response.data;
 }
 
+export type AdminJudgeConflictStatus = 'PENDING_REVIEW' | 'CONFIRMED_CONFLICT' | 'CLEARED';
+export type AdminConflictResolutionDecision = 'CONFIRMED_CONFLICT' | 'CLEARED';
+
+export interface AdminJudgeConflictDeclaration {
+  id: string;
+  competitionId: string;
+  submissionId: string;
+  assignmentId: string;
+  judgeId: string;
+  judgeUserId: string;
+  reason: string;
+  status: AdminJudgeConflictStatus;
+  reviewedById: string | null;
+  resolutionNote: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResolveAdminJudgeConflictInput {
+  decision: AdminConflictResolutionDecision;
+  resolutionNote: string;
+}
+
+export interface ResolveAdminJudgeConflictResponse {
+  conflict: AdminJudgeConflictDeclaration;
+  assignmentStatus: SubmissionJudgeAssignmentStatus;
+  accessRestored: boolean;
+}
+
+export async function listAdminCompetitionConflicts(
+  competitionId: string,
+): Promise<{ conflicts: AdminJudgeConflictDeclaration[] }> {
+  const response = await apiFetch<
+    ApiSuccessEnvelope<{ conflicts: AdminJudgeConflictDeclaration[] }>
+  >(`/api/admin/competitions/${encodeURIComponent(competitionId)}/judging/conflicts`, {
+    method: 'GET',
+    cache: 'no-store',
+  });
+  return response.data;
+}
+
+export async function resolveAdminCompetitionConflict(
+  competitionId: string,
+  conflictId: string,
+  input: ResolveAdminJudgeConflictInput,
+): Promise<ResolveAdminJudgeConflictResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<ResolveAdminJudgeConflictResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/judging/conflicts/${encodeURIComponent(conflictId)}`,
+    {
+      method: 'PATCH',
+      body: input,
+    },
+  );
+  return response.data;
+}
+
 export async function listAdminCompetitionCriteria(
   competitionId: string,
 ): Promise<CompetitionRubricListResponse> {
