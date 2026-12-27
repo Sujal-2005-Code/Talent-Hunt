@@ -1,5 +1,12 @@
-import { Controller, Get, Header, Param, Query } from '@nestjs/common';
+import { Controller, Get, Header, Param, Query, UseGuards } from '@nestjs/common';
+import type { SessionAuthenticatedUser } from '../auth/session.service';
+import { SessionAuthGuard } from '../auth/session-auth.guard';
 import { type ApiSuccessResponse, createSuccessResponse } from '../common/dto/api-response';
+import { CurrentUser } from '../rbac/rbac.decorators';
+import {
+  CompetitionsCertificatesService,
+  type RecipientCertificateItem,
+} from './competitions-certificates.service';
 import {
   CompetitionsPublicService,
   type PublicCompetitionDetails,
@@ -16,6 +23,7 @@ export class CompetitionsPublicController {
   constructor(
     private readonly competitionsPublicService: CompetitionsPublicService,
     private readonly competitionsResultsService: CompetitionsResultsService,
+    private readonly certificatesService: CompetitionsCertificatesService,
   ) {}
 
   @Get()
@@ -32,6 +40,16 @@ export class CompetitionsPublicController {
     }>
   > {
     const data = await this.competitionsPublicService.listPublicCompetitions(query);
+    return createSuccessResponse(data);
+  }
+
+  @Get('me/certificates')
+  @UseGuards(SessionAuthGuard)
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async getMyCertificates(
+    @CurrentUser() user: SessionAuthenticatedUser,
+  ): Promise<ApiSuccessResponse<{ certificates: RecipientCertificateItem[] }>> {
+    const data = await this.certificatesService.listMyCertificates(user);
     return createSuccessResponse(data);
   }
 

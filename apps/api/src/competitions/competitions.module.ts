@@ -4,8 +4,10 @@ import { MediaModule } from '../media/media.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { RbacCoreModule } from '../rbac/rbac.module';
 import { CompetitionEligibilityService } from './competition-eligibility.service';
+import { CertificatesPublicController } from './certificates-public.controller';
 import { CompetitionsAdminController } from './competitions-admin.controller';
 import { CompetitionsAdminService } from './competitions-admin.service';
+import { CompetitionsCertificatesService } from './competitions-certificates.service';
 import { CompetitionsJudgingController } from './competitions-judging.controller';
 import { CompetitionsJudgingService } from './competitions-judging.service';
 import { CompetitionsPublicController } from './competitions-public.controller';
@@ -28,6 +30,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
     CompetitionsSubmissionsController,
     CompetitionsTeamsController,
     CompetitionsPublicController,
+    CertificatesPublicController,
   ],
   providers: [
     CompetitionsAdminService,
@@ -37,6 +40,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
     CompetitionsRubricService,
     CompetitionsJudgingService,
     CompetitionsResultsService,
+    CompetitionsCertificatesService,
     CompetitionsSubmissionsService,
     CompetitionsTeamsService,
   ],
@@ -48,6 +52,7 @@ import { CompetitionsTeamsService } from './competitions-teams.service';
     CompetitionsRubricService,
     CompetitionsJudgingService,
     CompetitionsResultsService,
+    CompetitionsCertificatesService,
     CompetitionsSubmissionsService,
     CompetitionsTeamsService,
   ],

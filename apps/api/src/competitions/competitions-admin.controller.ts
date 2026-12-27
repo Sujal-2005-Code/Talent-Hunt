@@ -24,6 +24,12 @@ import {
   CompetitionsAdminService,
 } from './competitions-admin.service';
 import {
+  type AdminCertificateResponse,
+  CompetitionsCertificatesService,
+  type IssueCertificatesResponse,
+  type ListAdminCertificatesResponse,
+} from './competitions-certificates.service';
+import {
   type CompetitionJudgeResponse,
   CompetitionsJudgingService,
   type JudgeConflictDeclarationResponse,
@@ -57,6 +63,7 @@ import {
 } from './dto/correct-submission-score.dto';
 import { CreateCompetitionDto } from './dto/create-competition.dto';
 import { CreateEvaluationCriterionDto } from './dto/create-evaluation-criterion.dto';
+import { IssueCompetitionCertificatesDto } from './dto/issue-competition-certificates.dto';
 import { ListAdminCompetitionsQueryDto } from './dto/list-admin-competitions-query.dto';
 import { ListAdminSubmissionsQueryDto } from './dto/list-admin-submissions-query.dto';
 import { ListEligibleJudgesQueryDto } from './dto/list-eligible-judges-query.dto';
@@ -65,6 +72,7 @@ import { RemoveCompetitionJudgeDto } from './dto/remove-competition-judge.dto';
 import { RemoveSubmissionJudgeDto } from './dto/remove-submission-judge.dto';
 import { ReopenSubmissionDto } from './dto/reopen-submission.dto';
 import { ResolveJudgeConflictDto } from './dto/resolve-judge-conflict.dto';
+import { RevokeCompetitionCertificateDto } from './dto/revoke-competition-certificate.dto';
 import { UpdateCompetitionDto } from './dto/update-competition.dto';
 import { UpdateEvaluationCriterionDto } from './dto/update-evaluation-criterion.dto';
 
@@ -79,6 +87,7 @@ export class CompetitionsAdminController {
     private readonly rubricService: CompetitionsRubricService,
     private readonly judgingService: CompetitionsJudgingService,
     private readonly resultsService: CompetitionsResultsService,
+    private readonly certificatesService: CompetitionsCertificatesService,
   ) {}
 
   @Post()
@@ -438,6 +447,46 @@ export class CompetitionsAdminController {
     @Body() dto?: PublishCompetitionResultsDto,
   ): Promise<ApiSuccessResponse<AdminResultsPublishResponse>> {
     const data = await this.resultsService.publishResults(user, competitionId, dto ?? {});
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/certificates/issue')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async issueCertificates(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Body() dto: IssueCompetitionCertificatesDto,
+  ): Promise<ApiSuccessResponse<IssueCertificatesResponse>> {
+    const data = await this.certificatesService.issueCertificates(user, competitionId, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/certificates')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listCertificates(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+  ): Promise<ApiSuccessResponse<ListAdminCertificatesResponse>> {
+    const data = await this.certificatesService.listAdminCertificates(user, competitionId);
+    return createSuccessResponse(data);
+  }
+
+  @Post(':competitionId/certificates/:certificateId/revoke')
+  @UseGuards(OriginCsrfGuard)
+  @HttpCode(HttpStatus.OK)
+  async revokeCertificate(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('certificateId') certificateId: string,
+    @Body() dto: RevokeCompetitionCertificateDto,
+  ): Promise<ApiSuccessResponse<{ certificate: AdminCertificateResponse }>> {
+    const data = await this.certificatesService.revokeCertificate(
+      user,
+      competitionId,
+      certificateId,
+      dto,
+    );
     return createSuccessResponse(data);
   }
 }

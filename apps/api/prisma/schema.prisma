@@ -178,8 +178,17 @@ enum CompetitionAuditAction {
   PUBLISHED
   CANCELLED
   RESULTS_PUBLISHED
+  CERTIFICATES_ISSUED
+  CERTIFICATE_REVOKED
 
   @@map("competition_audit_action")
+}
+
+enum CertificateStatus {
+  ISSUED
+  REVOKED
+
+  @@map("certificate_status")
 }
 
 enum CompetitionRegistrationType {
@@ -381,8 +390,11 @@ model User {
   removedJudgeSubmissions     SubmissionJudgeAssignment[]     @relation("SubmissionJudgeAssignmentRemover")
   reviewedJudgeConflicts      JudgeConflictDeclaration[]      @relation("JudgeConflictReviewer")
   createdScoreRevisions       SubmissionScoreRevision[]       @relation("SubmissionScoreRevisionCreator")
-  judgingAuditLogs            JudgingAuditLog[]               @relation("JudgingAuditActor")
-  publishedCompetitionResults CompetitionResult[]             @relation("CompetitionResultPublisher")
+  judgingAuditLogs              JudgingAuditLog[]               @relation("JudgingAuditActor")
+  publishedCompetitionResults   CompetitionResult[]             @relation("CompetitionResultPublisher")
+  receivedCompetitionCerts      CompetitionCertificate[]        @relation("CompetitionCertificateRecipient")
+  issuedCompetitionCerts        CompetitionCertificate[]        @relation("CompetitionCertificateIssuer")
+  revokedCompetitionCerts       CompetitionCertificate[]        @relation("CompetitionCertificateRevoker")
 
   @@index([status])
   @@index([createdAt])
@@ -956,6 +968,7 @@ model Competition {
   judgingAuditLogs   JudgingAuditLog[]
   results            CompetitionResult[]
   resultSources      CompetitionResultSourceRevision[]
+  certificates       CompetitionCertificate[]
 
   @@index([status, registrationStart])
   @@index([categoryId, status])
@@ -1039,6 +1052,7 @@ model CompetitionTeam {
   members       CompetitionTeamMember[]
   registrations CompetitionRegistration[]
   auditLogs     CompetitionTeamAuditLog[]
+  certificates  CompetitionCertificate[]
 
   @@unique([id, competitionId])
   @@index([competitionId, status])
@@ -1468,6 +1482,7 @@ model CompetitionResult {
   lockedVersion   CompetitionSubmissionVersion      @relation(fields: [lockedVersionId, submissionId], references: [id, submissionId], onDelete: Restrict)
   publishedBy     User?                             @relation("CompetitionResultPublisher", fields: [publishedById], references: [id], onDelete: SetNull)
   sourceRevisions CompetitionResultSourceRevision[]
+  certificates    CompetitionCertificate[]
 
   @@unique([competitionId, submissionId])
   @@unique([submissionId, competitionId, registrationId])
@@ -1498,4 +1513,40 @@ model CompetitionResultSourceRevision {
   @@index([competitionId, submissionId])
   @@index([revisionId])
   @@map("competition_result_source_revisions")
+}
+
+model CompetitionCertificate {
+  id                       String                      @id @default(cuid())
+  verificationCode         String                      @unique @map("verification_code") @db.VarChar(64)
+  competitionId            String                      @map("competition_id")
+  resultId                 String                      @map("result_id")
+  recipientUserId          String                      @map("recipient_user_id")
+  participantType          CompetitionRegistrationType @map("participant_type")
+  teamId                   String?                     @map("team_id")
+  teamNameSnapshot         String?                     @map("team_name_snapshot") @db.VarChar(80)
+  competitionTitleSnapshot String                      @map("competition_title_snapshot") @db.VarChar(160)
+  competitionSlugSnapshot  String                      @map("competition_slug_snapshot") @db.VarChar(160)
+  rankSnapshot             Int                         @map("rank_snapshot")
+  awardTitleSnapshot       String?                     @map("award_title_snapshot") @db.VarChar(120)
+  status                   CertificateStatus           @default(ISSUED)
+  issuedById               String?                     @map("issued_by_id")
+  issuedAt                 DateTime                    @default(now()) @map("issued_at")
+  revokedAt                DateTime?                   @map("revoked_at")
+  revokedById              String?                     @map("revoked_by_id")
+  revokedReason            String?                     @map("revoked_reason") @db.VarChar(500)
+  createdAt                DateTime                    @default(now()) @map("created_at")
+  updatedAt                DateTime                    @updatedAt @map("updated_at")
+
+  competition Competition       @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  result      CompetitionResult @relation(fields: [resultId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  recipient   User              @relation("CompetitionCertificateRecipient", fields: [recipientUserId], references: [id], onDelete: Restrict)
+  team        CompetitionTeam?  @relation(fields: [teamId, competitionId], references: [id, competitionId], onDelete: Restrict)
+  issuedBy    User?             @relation("CompetitionCertificateIssuer", fields: [issuedById], references: [id], onDelete: SetNull)
+  revokedBy   User?             @relation("CompetitionCertificateRevoker", fields: [revokedById], references: [id], onDelete: SetNull)
+
+  @@unique([resultId, recipientUserId])
+  @@index([competitionId, status, rankSnapshot])
+  @@index([recipientUserId, issuedAt])
+  @@index([teamId])
+  @@map("competition_certificates")
 }
