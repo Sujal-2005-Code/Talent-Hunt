@@ -480,6 +480,105 @@ export async function resolveAdminCompetitionConflict(
   return response.data;
 }
 
+export type SubmissionScoreRevisionType = 'JUDGE_FINALIZATION' | 'ADMIN_CORRECTION';
+export type SubmissionScoreRevisionStatus = 'FINALIZED' | 'SUPERSEDED';
+
+export interface AdminScoreRevisionSummary {
+  id: string;
+  revisionNumber: number;
+  revisionType: SubmissionScoreRevisionType;
+  status: SubmissionScoreRevisionStatus;
+  previousRevisionId: string | null;
+  weightedScore: string;
+  overallComment: string | null;
+  correctionReason: string | null;
+  createdAt: string;
+}
+
+export interface CorrectedCriterionScoreItem {
+  id: string;
+  criterionId: string;
+  criterionName: string;
+  criterionMaxScore: number;
+  criterionWeightBps: number;
+  rawScore: string;
+  comment: string | null;
+}
+
+export interface AdminSubmissionFinalizedScoreItem {
+  submissionScoreId: string;
+  assignmentId: string;
+  assignmentStatus: SubmissionJudgeAssignmentStatus;
+  judgeLabel: string;
+  currentRevision: AdminScoreRevisionSummary;
+  criterionScores: CorrectedCriterionScoreItem[];
+}
+
+export interface ListAdminSubmissionScoresResponse {
+  competitionId: string;
+  submissionId: string;
+  competitionStatus: CompetitionStatus;
+  judgingStart: string;
+  submissionStatus: AdminSubmissionStatus;
+  scores: AdminSubmissionFinalizedScoreItem[];
+}
+
+export interface CorrectSubmissionCriterionItemInput {
+  criterionId: string;
+  rawScore: string;
+  comment?: string | null;
+}
+
+export interface CorrectSubmissionScoreInput {
+  expectedRevisionNumber: number;
+  reason: string;
+  overallComment?: string | null;
+  items?: CorrectSubmissionCriterionItemInput[];
+}
+
+export interface ScoreRevisionSummaryContract extends AdminScoreRevisionSummary {
+  createdById: string | null;
+}
+
+export interface CorrectSubmissionScoreResponse {
+  competitionId: string;
+  submissionId: string;
+  submissionScoreId: string;
+  previousRevision: ScoreRevisionSummaryContract;
+  currentRevision: ScoreRevisionSummaryContract;
+  criterionScores: CorrectedCriterionScoreItem[];
+}
+
+export async function listAdminSubmissionFinalizedScores(
+  competitionId: string,
+  submissionId: string,
+): Promise<ListAdminSubmissionScoresResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<ListAdminSubmissionScoresResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submissionId)}/scores`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data;
+}
+
+export async function correctAdminSubmissionScore(
+  competitionId: string,
+  submissionId: string,
+  submissionScoreId: string,
+  input: CorrectSubmissionScoreInput,
+): Promise<CorrectSubmissionScoreResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<CorrectSubmissionScoreResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submissionId)}/scores/${encodeURIComponent(submissionScoreId)}/corrections`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  );
+  return response.data;
+}
+
 export async function listAdminCompetitionCriteria(
   competitionId: string,
 ): Promise<CompetitionRubricListResponse> {

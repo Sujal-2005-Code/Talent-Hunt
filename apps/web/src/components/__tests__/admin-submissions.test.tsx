@@ -184,6 +184,17 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
       'href',
       '/admin/competitions/comp_1/submissions/sub_team_1/judges',
     );
+
+    const scoreLinks = screen.getAllByRole('link', { name: 'Scores' });
+    expect(scoreLinks).toHaveLength(2);
+    expect(scoreLinks[0]).toHaveAttribute(
+      'href',
+      '/admin/competitions/comp_1/submissions/sub_ind_1/scores',
+    );
+    expect(scoreLinks[1]).toHaveAttribute(
+      'href',
+      '/admin/competitions/comp_1/submissions/sub_team_1/scores',
+    );
   });
 
   it('supports status filtering and pagination with boundary states', async () => {

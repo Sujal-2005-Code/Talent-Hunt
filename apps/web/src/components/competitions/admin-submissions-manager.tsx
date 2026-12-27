@@ -572,6 +572,13 @@ function AdminSubmissionsContent({ competitionId }: AdminSubmissionsManagerProps
                         Manage Judges
                       </Link>
                     </Button>
+                    <Button type="button" variant="outline" size="sm" asChild>
+                      <Link
+                        href={`/admin/competitions/${encodeURIComponent(competitionId)}/submissions/${encodeURIComponent(submission.id)}/scores`}
+                      >
+                        Scores
+                      </Link>
+                    </Button>
                     {isSubmissionReopenable(submission) ? (
                       <Button
                         type="button"
