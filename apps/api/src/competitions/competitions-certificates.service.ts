@@ -1,11 +1,17 @@
+import 'regenerator-runtime/runtime';
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
+  UnprocessableEntityException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   CertificateStatus,
   CompetitionAuditAction,
@@ -18,7 +24,23 @@ import {
   Prisma,
   ProfileVisibility,
 } from '@prisma/client';
+import fontkit from '@pdf-lib/fontkit';
+import {
+  PDFDocument,
+  type PDFFont,
+  PDFHexString,
+  beginText,
+  endText,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+  setFillingRgbColor,
+  setFontAndSize,
+  setTextMatrix,
+  showText,
+} from 'pdf-lib';
 import type { SessionAuthenticatedUser } from '../auth/session.service';
+import type { EnvConfig } from '../config/env';
 import { PrismaService } from '../prisma/prisma.service';
 import type {
   CertificateIssuanceScope,
@@ -28,6 +50,44 @@ import type { RevokeCompetitionCertificateDto } from './dto/revoke-competition-c
 
 const ID_FORMAT_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 const VERIFICATION_CODE_REGEX = /^TH-[A-F0-9]{12}$/;
+
+interface BundledCertificateFonts {
+  latinRegular: Buffer;
+  latinBold: Buffer;
+  devanagariRegular: Buffer;
+  devanagariBold: Buffer;
+}
+
+let cachedCertificateFonts: BundledCertificateFonts | null = null;
+
+function getBundledCertificateFonts(): BundledCertificateFonts {
+  if (cachedCertificateFonts) {
+    return cachedCertificateFonts;
+  }
+  const latinDir = path.dirname(require.resolve('@expo-google-fonts/noto-sans/package.json'));
+  const devaDir = path.dirname(
+    require.resolve('@expo-google-fonts/noto-sans-devanagari/package.json'),
+  );
+  cachedCertificateFonts = {
+    latinRegular: fs.readFileSync(path.join(latinDir, '400Regular', 'NotoSans_400Regular.ttf')),
+    latinBold: fs.readFileSync(path.join(latinDir, '700Bold', 'NotoSans_700Bold.ttf')),
+    devanagariRegular: fs.readFileSync(
+      path.join(devaDir, '400Regular', 'NotoSansDevanagari_400Regular.ttf'),
+    ),
+    devanagariBold: fs.readFileSync(
+      path.join(devaDir, '700Bold', 'NotoSansDevanagari_700Bold.ttf'),
+    ),
+  };
+  return cachedCertificateFonts;
+}
+
+function isDevanagariCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x0900 && cp <= 0x097f) ||
+    (cp >= 0x1cd0 && cp <= 0x1cff) ||
+    (cp >= 0xa8e0 && cp <= 0xa8ff)
+  );
+}
 
 export interface AdminCertificateResponse {
   id: string;
@@ -102,7 +162,10 @@ export interface RecipientCertificateItem {
 
 @Injectable()
 export class CompetitionsCertificatesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly configService?: ConfigService<EnvConfig, true>,
+  ) {}
 
   async issueCertificates(
     authUser: SessionAuthenticatedUser,
@@ -289,19 +352,39 @@ export class CompetitionsCertificatesService {
       let issuedCount = 0;
       let alreadyIssuedCount = 0;
       const toCreate: Prisma.CompetitionCertificateCreateManyInput[] = [];
-
-      for (const candidate of candidates) {
+      const pendingCandidates = candidates.filter((candidate) => {
         const key = `${candidate.resultId}::${candidate.recipientUserId}`;
         if (existingKeys.has(key)) {
           alreadyIssuedCount += 1;
-          continue;
+          return false;
         }
         existingKeys.add(key);
+        return true;
+      });
+
+      const recipientUsers =
+        pendingCandidates.length > 0
+          ? await tx.user.findMany({
+              where: {
+                id: { in: Array.from(new Set(pendingCandidates.map((c) => c.recipientUserId))) },
+              },
+              select: { id: true, fullName: true },
+            })
+          : [];
+      const recipientNameById = new Map(recipientUsers.map((u) => [u.id, u.fullName]));
+
+      for (const candidate of pendingCandidates) {
+        const recipientNameSnapshot = recipientNameById.get(candidate.recipientUserId);
+        if (!recipientNameSnapshot) {
+          skippedCount += 1;
+          continue;
+        }
         toCreate.push({
           verificationCode: this.generateVerificationCode(),
           competitionId: competition.id,
           resultId: candidate.resultId,
           recipientUserId: candidate.recipientUserId,
+          recipientNameSnapshot,
           participantType: candidate.participantType,
           teamId: candidate.teamId,
           teamNameSnapshot: candidate.teamNameSnapshot,
@@ -572,6 +655,347 @@ export class CompetitionsCertificatesService {
     };
   }
 
+  async generateRecipientCertificatePdf(
+    authUser: SessionAuthenticatedUser,
+    rawCertificateId: string,
+  ): Promise<{ buffer: Buffer; filename: string; verificationCode: string }> {
+    const certificateId = this.validateId(rawCertificateId, 'certificate');
+
+    const certificate = await this.prisma.competitionCertificate.findUnique({
+      where: { id: certificateId },
+      select: {
+        id: true,
+        verificationCode: true,
+        recipientUserId: true,
+        recipientNameSnapshot: true,
+        participantType: true,
+        teamNameSnapshot: true,
+        competitionTitleSnapshot: true,
+        rankSnapshot: true,
+        awardTitleSnapshot: true,
+        status: true,
+        issuedAt: true,
+      },
+    });
+
+    if (!certificate) {
+      throw new NotFoundException('Certificate not found.');
+    }
+
+    if (certificate.recipientUserId !== authUser.id) {
+      throw new ForbiddenException('You do not have permission to download this certificate.');
+    }
+
+    if (certificate.status === CertificateStatus.REVOKED) {
+      throw new ConflictException('Revoked certificates cannot be downloaded.');
+    }
+
+    const frontendOrigin = (
+      this.configService?.get('FRONTEND_ORIGIN', { infer: true }) ?? 'http://localhost:3000'
+    ).replace(/\/+$/, '');
+    const verificationUrl = `${frontendOrigin}/certificates/${encodeURIComponent(certificate.verificationCode)}`;
+
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.registerFontkit(fontkit);
+    pdfDoc.setTitle(`Talent Hunt Certificate ${certificate.verificationCode}`);
+    pdfDoc.setAuthor('Talent Hunt');
+    pdfDoc.setSubject('Official Competition Certificate');
+
+    // Landscape A4 in points (841.89 x 595.28)
+    const pageWidth = 841.89;
+    const pageHeight = 595.28;
+    const page = pdfDoc.addPage([pageWidth, pageHeight]);
+
+    const bundledFonts = getBundledCertificateFonts();
+    const fontRegular = await pdfDoc.embedFont(bundledFonts.latinRegular);
+    const fontBold = await pdfDoc.embedFont(bundledFonts.latinBold);
+
+    const headline =
+      certificate.awardTitleSnapshot && certificate.awardTitleSnapshot.trim().length > 0
+        ? certificate.awardTitleSnapshot.trim()
+        : `Rank #${certificate.rankSnapshot} Recognition`;
+    const teamLine =
+      certificate.participantType === CompetitionRegistrationType.TEAM &&
+      certificate.teamNameSnapshot
+        ? `Team: ${certificate.teamNameSnapshot}`
+        : null;
+
+    const allTexts = [
+      headline,
+      certificate.recipientNameSnapshot,
+      teamLine ?? '',
+      certificate.competitionTitleSnapshot,
+      verificationUrl,
+    ];
+    const needsDevanagari = allTexts.some((value) =>
+      Array.from(value).some((ch) => isDevanagariCodePoint(ch.codePointAt(0) ?? 0)),
+    );
+    const devaRegular = needsDevanagari
+      ? await pdfDoc.embedFont(bundledFonts.devanagariRegular)
+      : null;
+    const devaBold = needsDevanagari ? await pdfDoc.embedFont(bundledFonts.devanagariBold) : null;
+
+    const black = rgb(0.08, 0.08, 0.08);
+    const muted = rgb(0.38, 0.38, 0.38);
+    const borderLight = rgb(0.75, 0.75, 0.75);
+
+    page.drawRectangle({
+      x: 28,
+      y: 28,
+      width: pageWidth - 56,
+      height: pageHeight - 56,
+      borderColor: black,
+      borderWidth: 2,
+    });
+
+    page.drawRectangle({
+      x: 38,
+      y: 38,
+      width: pageWidth - 76,
+      height: pageHeight - 76,
+      borderColor: borderLight,
+      borderWidth: 0.75,
+    });
+
+    const drawCentered = (
+      rawText: string,
+      y: number,
+      size: number,
+      weight: 'regular' | 'bold',
+      color = black,
+    ) => {
+      const normalized = this.normalizePdfText(rawText);
+      const runs = this.splitScriptRuns(normalized);
+      const latinFont = weight === 'bold' ? fontBold : fontRegular;
+      const devaFont = weight === 'bold' ? (devaBold ?? fontBold) : (devaRegular ?? fontRegular);
+
+      const resolvedRuns = runs.map((run) => {
+        const font = run.script === 'devanagari' ? devaFont : latinFont;
+        this.assertSupportedFontGlyphs(font, run.text);
+        const shaped = this.layoutShapedRun(font, run.text, size);
+        return {
+          font,
+          shaped,
+        };
+      });
+
+      const totalWidth = resolvedRuns.reduce((sum, run) => sum + run.shaped.width, 0);
+      let cursorX = Math.max(56, (pageWidth - totalWidth) / 2);
+      for (const run of resolvedRuns) {
+        this.drawShapedGlyphs(page, run.font, run.shaped.glyphs, cursorX, y, size, color);
+        cursorX += run.shaped.width;
+      }
+    };
+
+    drawCentered('TALENT HUNT  ·  OFFICIAL CERTIFICATE', pageHeight - 96, 12, 'bold', muted);
+    drawCentered(headline, pageHeight - 156, 26, 'bold', black);
+
+    drawCentered('Awarded to', pageHeight - 210, 12, 'regular', muted);
+    drawCentered(certificate.recipientNameSnapshot, pageHeight - 248, 28, 'bold', black);
+
+    if (teamLine) {
+      drawCentered(teamLine, pageHeight - 280, 13, 'regular', muted);
+    }
+
+    drawCentered('For achievement in', pageHeight - 332, 12, 'regular', muted);
+    drawCentered(certificate.competitionTitleSnapshot, pageHeight - 364, 18, 'bold', black);
+    drawCentered(
+      `Official Rank: #${certificate.rankSnapshot}`,
+      pageHeight - 394,
+      13,
+      'regular',
+      black,
+    );
+
+    page.drawLine({
+      start: { x: 80, y: 122 },
+      end: { x: pageWidth - 80, y: 122 },
+      thickness: 0.75,
+      color: borderLight,
+    });
+
+    const issuedDateStr = `${certificate.issuedAt.toISOString().slice(0, 10)} UTC`;
+    page.drawText(this.normalizePdfText(`Issued: ${issuedDateStr}`), {
+      x: 64,
+      y: 92,
+      size: 10,
+      font: fontRegular,
+      color: muted,
+    });
+
+    const codeLabel = this.normalizePdfText(`Verification Code: ${certificate.verificationCode}`);
+    const codeWidth = fontBold.widthOfTextAtSize(codeLabel, 10);
+    page.drawText(codeLabel, {
+      x: pageWidth - 64 - codeWidth,
+      y: 92,
+      size: 10,
+      font: fontBold,
+      color: black,
+    });
+
+    drawCentered(`Verify online: ${verificationUrl}`, 66, 9, 'regular', muted);
+
+    const pdfBytes = await pdfDoc.save();
+    const safeCode = certificate.verificationCode.toLowerCase().replace(/[^a-z0-9-]/g, '');
+    return {
+      buffer: Buffer.from(pdfBytes),
+      filename: `talent-hunt-certificate-${safeCode}.pdf`,
+      verificationCode: certificate.verificationCode,
+    };
+  }
+
+  private normalizePdfText(input: string): string {
+    return input.replace(/[\r\n\t]+/g, ' ').trim();
+  }
+
+  private splitScriptRuns(text: string): Array<{ script: 'latin' | 'devanagari'; text: string }> {
+    const runs: Array<{ script: 'latin' | 'devanagari'; text: string }> = [];
+    for (const ch of text) {
+      const cp = ch.codePointAt(0) ?? 0;
+      const last = runs[runs.length - 1];
+      let script: 'latin' | 'devanagari';
+      if (isDevanagariCodePoint(cp)) {
+        script = 'devanagari';
+      } else if ((cp === 0x200c || cp === 0x200d || ch === ' ') && last?.script === 'devanagari') {
+        script = 'devanagari';
+      } else {
+        script = 'latin';
+      }
+
+      if (last && last.script === script) {
+        last.text += ch;
+      } else {
+        runs.push({ script, text: ch });
+      }
+    }
+    return runs;
+  }
+
+  private layoutShapedRun(
+    font: PDFFont,
+    text: string,
+    size: number,
+  ): {
+    width: number;
+    glyphs: Array<{
+      id: number;
+      xOffset: number;
+      yOffset: number;
+      xAdvance: number;
+      yAdvance: number;
+    }>;
+  } {
+    const customFont = (
+      font as unknown as {
+        embedder?: {
+          font?: {
+            unitsPerEm: number;
+            layout: (value: string) => {
+              glyphs: Array<{ id: number }>;
+              positions: Array<{
+                xAdvance: number;
+                yAdvance: number;
+                xOffset: number;
+                yOffset: number;
+              }>;
+            };
+          };
+        };
+      }
+    ).embedder?.font;
+
+    if (!customFont) {
+      return { width: font.widthOfTextAtSize(text, size), glyphs: [] };
+    }
+
+    const run = customFont.layout(text);
+    const scale = size / customFont.unitsPerEm;
+    let width = 0;
+    const glyphs = run.glyphs.map((glyph, index) => {
+      const pos = run.positions[index];
+      const xAdvance = (pos?.xAdvance ?? 0) * scale;
+      const yAdvance = (pos?.yAdvance ?? 0) * scale;
+      const xOffset = (pos?.xOffset ?? 0) * scale;
+      const yOffset = (pos?.yOffset ?? 0) * scale;
+      width += xAdvance;
+      return {
+        id: glyph.id,
+        xOffset,
+        yOffset,
+        xAdvance,
+        yAdvance,
+      };
+    });
+
+    return { width, glyphs };
+  }
+
+  private drawShapedGlyphs(
+    page: ReturnType<PDFDocument['addPage']>,
+    font: PDFFont,
+    glyphs: Array<{
+      id: number;
+      xOffset: number;
+      yOffset: number;
+      xAdvance: number;
+      yAdvance: number;
+    }>,
+    startX: number,
+    startY: number,
+    size: number,
+    color: ReturnType<typeof rgb>,
+  ): void {
+    if (glyphs.length === 0) {
+      return;
+    }
+
+    page.setFont(font);
+    const fontKey = (page as unknown as { fontKey?: string }).fontKey ?? font.name;
+
+    const ops = [
+      pushGraphicsState(),
+      setFillingRgbColor(color.red, color.green, color.blue),
+      beginText(),
+      setFontAndSize(fontKey, size),
+    ];
+
+    let cursorX = startX;
+    let cursorY = startY;
+    for (const glyph of glyphs) {
+      const hex = glyph.id.toString(16).padStart(4, '0');
+      ops.push(setTextMatrix(1, 0, 0, 1, cursorX + glyph.xOffset, cursorY + glyph.yOffset));
+      ops.push(showText(PDFHexString.of(hex)));
+      cursorX += glyph.xAdvance;
+      cursorY += glyph.yAdvance;
+    }
+
+    ops.push(endText(), popGraphicsState());
+    page.pushOperators(...ops);
+  }
+
+  private assertSupportedFontGlyphs(font: PDFFont, text: string): void {
+    const customFont = (
+      font as unknown as {
+        embedder?: { font?: { hasGlyphForCodePoint?: (cp: number) => boolean } };
+      }
+    ).embedder?.font;
+    if (!customFont?.hasGlyphForCodePoint) {
+      return;
+    }
+
+    for (const ch of text) {
+      const cp = ch.codePointAt(0) ?? 0;
+      if (cp === 0x20 || cp === 0x200c || cp === 0x200d) {
+        continue;
+      }
+      if (!customFont.hasGlyphForCodePoint(cp)) {
+        throw new UnprocessableEntityException(
+          'Certificate PDF cannot be generated because the text contains characters outside the supported Latin and Devanagari scripts.',
+        );
+      }
+    }
+  }
+
   private async queryAdminCertificates(
     db: Prisma.TransactionClient | PrismaService,
     competitionId: string,
@@ -598,6 +1022,7 @@ export class CompetitionsCertificatesService {
     competitionId: string;
     resultId: string;
     recipientUserId: string;
+    recipientNameSnapshot: string;
     participantType: CompetitionRegistrationType;
     teamId: string | null;
     teamNameSnapshot: string | null;
@@ -622,7 +1047,7 @@ export class CompetitionsCertificatesService {
       competitionId: row.competitionId,
       resultId: row.resultId,
       recipientUserId: row.recipientUserId,
-      recipientFullName: row.recipient.fullName,
+      recipientFullName: row.recipientNameSnapshot,
       recipientUsername: row.recipient.userProfile?.username ?? null,
       participantType: row.participantType,
       teamId: row.teamId,

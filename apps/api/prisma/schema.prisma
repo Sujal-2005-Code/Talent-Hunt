@@ -1521,6 +1521,7 @@ model CompetitionCertificate {
   competitionId            String                      @map("competition_id")
   resultId                 String                      @map("result_id")
   recipientUserId          String                      @map("recipient_user_id")
+  recipientNameSnapshot    String                      @map("recipient_name_snapshot") @db.VarChar(120)
   participantType          CompetitionRegistrationType @map("participant_type")
   teamId                   String?                     @map("team_id")
   teamNameSnapshot         String?                     @map("team_name_snapshot") @db.VarChar(80)

@@ -1,4 +1,5 @@
-import { Controller, Get, Header, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Header, HttpStatus, Param, Query, Res, UseGuards } from '@nestjs/common';
+import type { Response } from 'express';
 import type { SessionAuthenticatedUser } from '../auth/session.service';
 import { SessionAuthGuard } from '../auth/session-auth.guard';
 import { type ApiSuccessResponse, createSuccessResponse } from '../common/dto/api-response';
@@ -51,6 +52,24 @@ export class CompetitionsPublicController {
   ): Promise<ApiSuccessResponse<{ certificates: RecipientCertificateItem[] }>> {
     const data = await this.certificatesService.listMyCertificates(user);
     return createSuccessResponse(data);
+  }
+
+  @Get('me/certificates/:certificateId/pdf')
+  @UseGuards(SessionAuthGuard)
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async downloadMyCertificatePdf(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('certificateId') certificateId: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const result = await this.certificatesService.generateRecipientCertificatePdf(
+      user,
+      certificateId,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(HttpStatus.OK).send(result.buffer);
   }
 
   @Get(':slug')
