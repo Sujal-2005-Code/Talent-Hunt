@@ -28,6 +28,7 @@ import { CompetitionEligibilityService } from './competition-eligibility.service
 import type { AddCompetitionJudgeDto } from './dto/add-competition-judge.dto';
 import type { AssignSubmissionJudgeDto } from './dto/assign-submission-judge.dto';
 import type {
+  CorrectedCriterionScoreContract,
   CorrectSubmissionScoreDto,
   CorrectSubmissionScoreResponseContract,
 } from './dto/correct-submission-score.dto';
@@ -125,6 +126,36 @@ export interface ListSubmissionJudgeAssignmentsResponse {
   activeJudgeCount: number;
   minimumRequiredJudges: number;
   meetsMinimumJudges: boolean;
+}
+
+export interface AdminScoreRevisionSummary {
+  id: string;
+  revisionNumber: number;
+  revisionType: SubmissionScoreRevisionType;
+  status: SubmissionScoreRevisionStatus;
+  previousRevisionId: string | null;
+  weightedScore: string;
+  overallComment: string | null;
+  correctionReason: string | null;
+  createdAt: string;
+}
+
+export interface AdminSubmissionFinalizedScoreItem {
+  submissionScoreId: string;
+  assignmentId: string;
+  assignmentStatus: SubmissionJudgeAssignmentStatus;
+  judgeLabel: string;
+  currentRevision: AdminScoreRevisionSummary;
+  criterionScores: CorrectedCriterionScoreContract[];
+}
+
+export interface ListAdminSubmissionScoresResponse {
+  competitionId: string;
+  submissionId: string;
+  competitionStatus: CompetitionStatus;
+  judgingStart: string;
+  submissionStatus: CompetitionSubmissionStatus;
+  scores: AdminSubmissionFinalizedScoreItem[];
 }
 
 export interface JudgeConflictDeclarationResponse {
@@ -553,6 +584,182 @@ export class CompetitionsJudgingService {
       activeJudgeCount,
       minimumRequiredJudges: MINIMUM_JUDGES_PER_SUBMISSION,
       meetsMinimumJudges: activeJudgeCount >= MINIMUM_JUDGES_PER_SUBMISSION,
+    };
+  }
+
+  async listAdminSubmissionFinalizedScores(
+    authUser: SessionAuthenticatedUser,
+    rawCompetitionId: string,
+    rawSubmissionId: string,
+  ): Promise<ListAdminSubmissionScoresResponse> {
+    const competitionId = this.validateId(rawCompetitionId, 'competition');
+    const submissionId = this.validateId(rawSubmissionId, 'submission');
+
+    const competition = await this.prisma.competition.findUnique({
+      where: { id: competitionId },
+      select: {
+        id: true,
+        createdById: true,
+        status: true,
+        judgingStart: true,
+      },
+    });
+
+    if (!competition) {
+      throw new NotFoundException('Competition not found.');
+    }
+
+    this.assertCanManageCompetition(authUser, competition.createdById);
+
+    const submission = await this.prisma.competitionSubmission.findUnique({
+      where: { id: submissionId },
+      select: {
+        id: true,
+        competitionId: true,
+        status: true,
+        lockedVersionId: true,
+        createdById: true,
+        submittedById: true,
+        registration: {
+          select: {
+            registrationType: true,
+            userId: true,
+            teamId: true,
+            team: {
+              select: {
+                id: true,
+                leaderId: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!submission || submission.competitionId !== competition.id) {
+      throw new NotFoundException('Submission not found.');
+    }
+
+    await this.assertNoAutomaticConflict(
+      this.prisma,
+      submission,
+      submission.registration,
+      submission.registration.team,
+      authUser.id,
+    );
+
+    if (!submission.lockedVersionId) {
+      return {
+        competitionId: competition.id,
+        submissionId: submission.id,
+        competitionStatus: competition.status,
+        judgingStart: competition.judgingStart.toISOString(),
+        submissionStatus: submission.status,
+        scores: [],
+      };
+    }
+
+    const scoreRecords = await this.prisma.submissionScore.findMany({
+      where: {
+        competitionId: competition.id,
+        submissionId: submission.id,
+        lockedVersionId: submission.lockedVersionId,
+        assignment: {
+          status: SubmissionJudgeAssignmentStatus.COMPLETED,
+        },
+        revisions: {
+          some: {
+            status: SubmissionScoreRevisionStatus.FINALIZED,
+          },
+        },
+      },
+      orderBy: [{ assignment: { createdAt: 'asc' } }, { assignmentId: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        assignmentId: true,
+        assignment: {
+          select: {
+            status: true,
+          },
+        },
+        revisions: {
+          where: {
+            status: SubmissionScoreRevisionStatus.FINALIZED,
+          },
+          orderBy: [{ revisionNumber: 'desc' }],
+          take: 1,
+          select: {
+            id: true,
+            revisionNumber: true,
+            revisionType: true,
+            status: true,
+            previousRevisionId: true,
+            weightedScore: true,
+            overallComment: true,
+            correctionReason: true,
+            createdAt: true,
+            criterionScores: {
+              orderBy: [{ criterionId: 'asc' }],
+              select: {
+                id: true,
+                criterionId: true,
+                criterionName: true,
+                criterionMaxScore: true,
+                criterionWeightBps: true,
+                rawScore: true,
+                comment: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const scores: AdminSubmissionFinalizedScoreItem[] = [];
+    let labelIndex = 0;
+
+    for (const record of scoreRecords) {
+      const currentRevision = record.revisions[0];
+      if (!currentRevision) {
+        continue;
+      }
+      labelIndex += 1;
+
+      scores.push({
+        submissionScoreId: record.id,
+        assignmentId: record.assignmentId,
+        assignmentStatus: record.assignment.status,
+        judgeLabel: `Judge #${labelIndex}`,
+        currentRevision: {
+          id: currentRevision.id,
+          revisionNumber: currentRevision.revisionNumber,
+          revisionType: currentRevision.revisionType,
+          status: currentRevision.status,
+          previousRevisionId: currentRevision.previousRevisionId,
+          weightedScore: currentRevision.weightedScore.toFixed(4),
+          overallComment: currentRevision.overallComment,
+          correctionReason: currentRevision.correctionReason,
+          createdAt: currentRevision.createdAt.toISOString(),
+        },
+        criterionScores: currentRevision.criterionScores.map((cs) => ({
+          id: cs.id,
+          criterionId: cs.criterionId,
+          criterionName: cs.criterionName,
+          criterionMaxScore: cs.criterionMaxScore,
+          criterionWeightBps: cs.criterionWeightBps,
+          rawScore: cs.rawScore.toFixed(2),
+          comment: cs.comment,
+        })),
+      });
+    }
+
+    return {
+      competitionId: competition.id,
+      submissionId: submission.id,
+      competitionStatus: competition.status,
+      judgingStart: competition.judgingStart.toISOString(),
+      submissionStatus: submission.status,
+      scores,
     };
   }
 
@@ -2699,7 +2906,7 @@ export class CompetitionsJudgingService {
   }
 
   private async assertNoAutomaticConflict(
-    tx: Prisma.TransactionClient,
+    tx: Prisma.TransactionClient | PrismaService,
     submission: { createdById: string; submittedById: string | null },
     registration: {
       registrationType: CompetitionRegistrationType;

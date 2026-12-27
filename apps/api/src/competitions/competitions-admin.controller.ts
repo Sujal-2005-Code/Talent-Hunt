@@ -27,6 +27,7 @@ import {
   type CompetitionJudgeResponse,
   CompetitionsJudgingService,
   type JudgeConflictDeclarationResponse,
+  type ListAdminSubmissionScoresResponse,
   type ListEligibleJudgesResponse,
   type ListSubmissionJudgeAssignmentsResponse,
   type SubmissionAssignmentMutationResponse,
@@ -380,6 +381,21 @@ export class CompetitionsAdminController {
     }>
   > {
     const data = await this.judgingService.resolveConflict(user, competitionId, conflictId, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':competitionId/submissions/:submissionId/scores')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listSubmissionScores(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('competitionId') competitionId: string,
+    @Param('submissionId') submissionId: string,
+  ): Promise<ApiSuccessResponse<ListAdminSubmissionScoresResponse>> {
+    const data = await this.judgingService.listAdminSubmissionFinalizedScores(
+      user,
+      competitionId,
+      submissionId,
+    );
     return createSuccessResponse(data);
   }
 
