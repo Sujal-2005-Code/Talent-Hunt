@@ -70,6 +70,9 @@ export function PublicCompetitionDetailView({ slug }: PublicCompetitionDetailVie
   const canParticipate =
     authStatus === 'authenticated' &&
     isAuthorized(user, { roles: ['TALENT'], permissions: ['competition:participate'] });
+  const canJudge =
+    authStatus === 'authenticated' &&
+    isAuthorized(user, { roles: ['JUDGE'], permissions: ['competition:view_assigned'] });
 
   const [detailState, setDetailState] = React.useState<DetailState>({ status: 'loading' });
   const [registrationState, setRegistrationState] = React.useState<RegistrationState>({
@@ -293,13 +296,22 @@ export function PublicCompetitionDetailView({ slug }: PublicCompetitionDetailVie
                     <span>Capacity: {competition.maxParticipants}</span>
                   ) : null}
                 </div>
-                {competition.status === 'COMPLETED' ? (
-                  <Button variant="outline" size="sm" asChild>
-                    <Link href={`/competitions/${encodeURIComponent(competition.slug)}/results`}>
-                      View results
-                    </Link>
-                  </Button>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  {canJudge && competition.status === 'PUBLISHED' ? (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link href={`/competitions/${encodeURIComponent(competition.slug)}/judging`}>
+                        Judging Workspace
+                      </Link>
+                    </Button>
+                  ) : null}
+                  {competition.status === 'COMPLETED' ? (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link href={`/competitions/${encodeURIComponent(competition.slug)}/results`}>
+                        View results
+                      </Link>
+                    </Button>
+                  ) : null}
+                </div>
               </CardContent>
             </Card>
 

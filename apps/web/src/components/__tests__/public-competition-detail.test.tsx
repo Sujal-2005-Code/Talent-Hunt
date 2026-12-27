@@ -691,4 +691,68 @@ describe('Public Competition Detail & Registration (/competitions/[slug])', () =
     const viewLink = await screen.findByRole('link', { name: 'View Submission' });
     expect(viewLink).toHaveAttribute('href', '/competitions/winter-open/submission');
   });
+
+  it('shows Judging Workspace link on PUBLISHED competitions only for JUDGE users with competition:view_assigned', async () => {
+    mockCompetitionDetailFetch({
+      authUser: {
+        id: 'judge_1',
+        fullName: 'Ada Lovelace',
+        email: 'ada@judges.test',
+        role: 'JUDGE',
+        roles: ['JUDGE'],
+        permissions: ['competition:view_assigned'],
+        onboardingComplete: true,
+        status: 'ACTIVE',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { competition: makeCompetitionDetails({ status: 'PUBLISHED' }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    const { unmount } = render(
+      <AuthProvider>
+        <PublicCompetitionDetailView slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    const judgingLink = await screen.findByRole('link', { name: 'Judging Workspace' });
+    expect(judgingLink).toHaveAttribute('href', '/competitions/winter-open/judging');
+    unmount();
+    vi.restoreAllMocks();
+
+    mockCompetitionDetailFetch({
+      authUser: buildTalentUser(),
+      onDetail: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { competition: makeCompetitionDetails({ status: 'PUBLISHED' }) },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      onMyRegistrations: () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { individualRegistrations: [], teamMemberships: [] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    });
+
+    render(
+      <AuthProvider>
+        <PublicCompetitionDetailView slug="winter-open" />
+      </AuthProvider>,
+    );
+
+    await screen.findByText('Winter Open');
+    expect(screen.queryByRole('link', { name: 'Judging Workspace' })).not.toBeInTheDocument();
+  });
 });

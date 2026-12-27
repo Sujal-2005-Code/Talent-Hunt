@@ -50,6 +50,7 @@ function mockAdminSubmissionsFetch(
 
 describe('Admin Competition Submissions (/admin/competitions/[competitionId]/submissions)', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -76,6 +77,14 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
   });
 
   it('shows loading state, competition metadata, individual & team submissions without lock/reopen buttons', async () => {
+    const fixedNow = new Date('2026-12-25T10:00:00.000Z');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(fixedNow);
+
+    const judgingStartIso = new Date(fixedNow.getTime() + 26 * 3600_000).toISOString();
+    const submittedAtIso = new Date(fixedNow.getTime() - 45 * 60_000).toISOString();
+    const reopenUntilIso = new Date(fixedNow.getTime() + 24 * 3600_000).toISOString();
+
     let resolveList: ((res: Response) => void) | null = null;
     mockAdminSubmissionsFetch(
       buildAdminUser(),
@@ -101,7 +110,7 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
             competition: {
               id: 'comp_1',
               status: 'PUBLISHED',
-              judgingStart: '2026-12-26T12:00:00.000Z',
+              judgingStart: judgingStartIso,
             },
             submissions: [
               {
@@ -109,7 +118,7 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
                 title: 'Solo Sonata',
                 status: 'SUBMITTED',
                 currentVersion: 2,
-                submittedAt: '2026-12-25T09:15:00.000Z',
+                submittedAt: submittedAtIso,
                 reopenUntil: null,
                 registration: {
                   id: 'reg_ind_1',
@@ -129,7 +138,7 @@ describe('Admin Competition Submissions (/admin/competitions/[competitionId]/sub
                 status: 'DRAFT',
                 currentVersion: 1,
                 submittedAt: null,
-                reopenUntil: '2026-12-26T10:00:00.000Z',
+                reopenUntil: reopenUntilIso,
                 registration: {
                   id: 'reg_team_1',
                   registrationType: 'TEAM',
