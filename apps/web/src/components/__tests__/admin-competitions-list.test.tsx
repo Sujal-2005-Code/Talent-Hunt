@@ -99,6 +99,9 @@ describe('Admin Competition Listing (/admin/competitions)', () => {
     );
 
     expect(await screen.findByText('Loading competitions...')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(typeof resolveList).toBe('function');
+    });
 
     resolveList!(
       new Response(
