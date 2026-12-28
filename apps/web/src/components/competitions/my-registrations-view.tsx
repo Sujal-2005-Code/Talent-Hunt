@@ -125,6 +125,9 @@ function MyRegistrationsContent() {
         <Button variant="outline" size="sm" asChild>
           <Link href="/competitions">Browse competitions</Link>
         </Button>
+        <Button variant="outline" size="sm" asChild>
+          <Link href="/competitions/certificates">My Certificates</Link>
+        </Button>
       </div>
 
       <Card>

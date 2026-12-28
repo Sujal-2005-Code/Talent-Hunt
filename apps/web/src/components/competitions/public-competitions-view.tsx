@@ -85,9 +85,14 @@ export function PublicCompetitionsView() {
                 </CardDescription>
               </div>
               {canViewMyRegistrations ? (
-                <Button variant="outline" size="sm" asChild>
-                  <Link href="/competitions/registrations">My Registrations</Link>
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href="/competitions/registrations">My Registrations</Link>
+                  </Button>
+                  <Button variant="outline" size="sm" asChild>
+                    <Link href="/competitions/certificates">My Certificates</Link>
+                  </Button>
+                </div>
               ) : null}
             </div>
           </CardHeader>
