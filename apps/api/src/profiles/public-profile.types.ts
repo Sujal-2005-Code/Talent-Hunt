@@ -2,6 +2,7 @@ import type {
   AchievementType,
   AchievementVerificationStatus,
   BadgeCategory,
+  CompetitionRegistrationType,
   TalentExperienceLevel,
 } from '@prisma/client';
 
@@ -65,6 +66,17 @@ export interface PublicBadgeItem {
   relatedAchievementTitle: string | null;
 }
 
+export interface PublicProfileCertificateItem {
+  verificationCode: string;
+  competitionTitle: string;
+  competitionSlug: string;
+  participantType: CompetitionRegistrationType;
+  teamName: string | null;
+  rank: number;
+  awardTitle: string | null;
+  issuedAt: string;
+}
+
 export interface PublicCreatorProfile {
   username: string;
   displayName: string;
@@ -92,5 +104,6 @@ export interface PublicCreatorProfile {
   achievements: {
     items: PublicAchievementItem[];
     badges: PublicBadgeItem[];
+    certificates?: PublicProfileCertificateItem[];
   };
 }

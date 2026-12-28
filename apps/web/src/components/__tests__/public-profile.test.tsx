@@ -341,4 +341,62 @@ describe('Public Creator Profiles (/u/[username])', () => {
     expect(externalLink).toHaveAttribute('href', 'https://example.org/award/1');
     expect(externalLink).toHaveAttribute('rel', 'noopener noreferrer');
   });
+
+  it('renders official competition certificates with verification links and hides the subsection when empty', () => {
+    const emptyProfile = makeProfile({
+      achievements: {
+        items: [],
+        badges: [],
+        certificates: [],
+      },
+    });
+    const { rerender } = render(<PublicCreatorProfileView profile={emptyProfile} />);
+    expect(screen.queryByText('Official Competition Certificates')).not.toBeInTheDocument();
+    expect(screen.getByText('No achievements recorded yet')).toBeInTheDocument();
+
+    const profileWithCertificates = makeProfile({
+      achievements: {
+        items: [],
+        badges: [],
+        certificates: [
+          {
+            verificationCode: 'TH-A1B2C3D4E5F6',
+            competitionTitle: 'National Acoustic Showcase 2026',
+            competitionSlug: 'national-acoustic-showcase-2026',
+            participantType: 'INDIVIDUAL',
+            teamName: null,
+            rank: 1,
+            awardTitle: 'Grand Prize',
+            issuedAt: '2026-12-27T12:00:00.000Z',
+          },
+          {
+            verificationCode: 'TH-TEAM12345678',
+            competitionTitle: 'Winter Ensemble Finals',
+            competitionSlug: 'winter-ensemble-finals',
+            participantType: 'TEAM',
+            teamName: 'Echo Collective',
+            rank: 2,
+            awardTitle: null,
+            issuedAt: '2026-12-20T12:00:00.000Z',
+          },
+        ],
+      },
+    });
+
+    rerender(<PublicCreatorProfileView profile={profileWithCertificates} />);
+
+    expect(screen.getByText('Official Competition Certificates')).toBeInTheDocument();
+    expect(screen.getByText('0 badges · 0 achievements · 2 certificates')).toBeInTheDocument();
+    expect(screen.getByText('Grand Prize')).toBeInTheDocument();
+    expect(screen.getByText('Rank #2 Recognition')).toBeInTheDocument();
+    expect(screen.getByText('Team: Echo Collective')).toBeInTheDocument();
+    expect(screen.getByText('TH-A1B2C3D4E5F6')).toBeInTheDocument();
+    expect(screen.getByText('TH-TEAM12345678')).toBeInTheDocument();
+
+    const verifyLinks = screen.getAllByRole('link', { name: /Verify Certificate/i });
+    expect(verifyLinks).toHaveLength(2);
+    expect(verifyLinks[0]).toHaveAttribute('href', '/certificates/TH-A1B2C3D4E5F6');
+    expect(verifyLinks[1]).toHaveAttribute('href', '/certificates/TH-TEAM12345678');
+    expect(screen.queryByRole('button', { name: /Download PDF/i })).not.toBeInTheDocument();
+  });
 });

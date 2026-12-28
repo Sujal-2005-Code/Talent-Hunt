@@ -7,6 +7,8 @@ import {
   AchievementVerificationStatus,
   BadgeCategory,
   BadgeStatus,
+  CertificateStatus,
+  CompetitionRegistrationType,
   MediaProcessingStatus,
   MediaResourceType,
   OnboardingProgressState,
@@ -111,7 +113,11 @@ function applySelect(source, select) {
       result[key] = value;
     } else if (typeof spec === 'object' && 'select' in spec) {
       if (Array.isArray(value)) {
-        result[key] = value.map((item) => applySelect(item, spec.select));
+        const filtered =
+          'where' in spec && spec.where && typeof spec.where === 'object' && 'status' in spec.where
+            ? value.filter((item) => item?.status === spec.where.status)
+            : value;
+        result[key] = filtered.map((item) => applySelect(item, spec.select));
       } else {
         result[key] = applySelect(value, spec.select);
       }
@@ -177,7 +183,7 @@ test('PublicProfilesService returns strictly allowlisted public profile for elig
   assert.equal(profile.talent.experienceLevel, TalentExperienceLevel.ADVANCED);
   assert.equal(profile.talent.yearsExperience, 6);
   assert.deepEqual(profile.portfolio, { items: [] });
-  assert.deepEqual(profile.achievements, { items: [], badges: [] });
+  assert.deepEqual(profile.achievements, { items: [], badges: [], certificates: [] });
 
   // Verify sensitive fields were never selected or serialized
   const serialized = JSON.stringify(profile);
@@ -532,4 +538,124 @@ test('PublicProfilesService exposes only PUBLIC achievements and ACTIVE badges c
   assert.equal(serialized.includes('Secret reviewer rejection reason'), false);
   assert.equal(serialized.includes('mod_secret_123'), false);
   assert.equal(serialized.includes('reviewer_secret_id'), false);
+});
+
+test('public profile exposes only ISSUED competition certificates in deterministic order without internal IDs', async () => {
+  const issuedNewerRank2 = {
+    id: 'cert_secret_id_1',
+    status: CertificateStatus.ISSUED,
+    verificationCode: 'TH-PUB000000001',
+    recipientUserId: 'internal_user_id',
+    resultId: 'res_secret_id_1',
+    teamId: 'team_secret_id_1',
+    issuedById: 'issuer_secret_id_1',
+    competitionTitleSnapshot: 'Winter Acoustic Finals',
+    competitionSlugSnapshot: 'winter-acoustic-finals',
+    participantType: CompetitionRegistrationType.TEAM,
+    teamNameSnapshot: 'Echo Collective',
+    rankSnapshot: 2,
+    awardTitleSnapshot: null,
+    issuedAt: new Date('2026-12-27T12:00:00.000Z'),
+  };
+
+  const issuedNewerRank1 = {
+    id: 'cert_secret_id_2',
+    status: CertificateStatus.ISSUED,
+    verificationCode: 'TH-PUB000000002',
+    recipientUserId: 'internal_user_id',
+    resultId: 'res_secret_id_2',
+    teamId: null,
+    issuedById: 'issuer_secret_id_2',
+    competitionTitleSnapshot: 'Winter Acoustic Finals',
+    competitionSlugSnapshot: 'winter-acoustic-finals',
+    participantType: CompetitionRegistrationType.INDIVIDUAL,
+    teamNameSnapshot: null,
+    rankSnapshot: 1,
+    awardTitleSnapshot: 'Grand Prize',
+    issuedAt: new Date('2026-12-27T12:00:00.000Z'),
+  };
+
+  const issuedOlder = {
+    id: 'cert_secret_id_3',
+    status: CertificateStatus.ISSUED,
+    verificationCode: 'TH-PUB000000003',
+    recipientUserId: 'internal_user_id',
+    resultId: 'res_secret_id_3',
+    teamId: null,
+    issuedById: 'issuer_secret_id_3',
+    competitionTitleSnapshot: 'Autumn Open',
+    competitionSlugSnapshot: 'autumn-open',
+    participantType: CompetitionRegistrationType.INDIVIDUAL,
+    teamNameSnapshot: null,
+    rankSnapshot: 1,
+    awardTitleSnapshot: 'First Place',
+    issuedAt: new Date('2026-11-20T12:00:00.000Z'),
+  };
+
+  const revokedCert = {
+    id: 'cert_secret_id_4',
+    status: CertificateStatus.REVOKED,
+    verificationCode: 'TH-REV000000004',
+    recipientUserId: 'internal_user_id',
+    resultId: 'res_secret_id_4',
+    teamId: null,
+    issuedById: 'issuer_secret_id_4',
+    competitionTitleSnapshot: 'Revoked Comp',
+    competitionSlugSnapshot: 'revoked-comp',
+    participantType: CompetitionRegistrationType.INDIVIDUAL,
+    teamNameSnapshot: null,
+    rankSnapshot: 1,
+    awardTitleSnapshot: 'Revoked Award',
+    revokedReason: 'Secret internal revocation reason',
+    issuedAt: new Date('2026-12-28T12:00:00.000Z'),
+  };
+
+  const publicRecord = createBaseRecord({ username: 'cert_creator' });
+  publicRecord.user.receivedCompetitionCerts = [
+    issuedOlder,
+    revokedCert,
+    issuedNewerRank2,
+    issuedNewerRank1,
+  ];
+
+  const privateRecord = createBaseRecord({
+    username: 'private_cert_creator',
+    visibility: ProfileVisibility.PRIVATE,
+  });
+  privateRecord.user.receivedCompetitionCerts = [issuedNewerRank1];
+
+  const prisma = createMemoryPrisma([publicRecord, privateRecord]);
+  const service = new PublicProfilesService(prisma);
+
+  const profile = await service.getPublicProfileByUsername('cert_creator');
+  assert.deepEqual(prisma.getLastSelect().user.select.receivedCompetitionCerts.where, {
+    status: CertificateStatus.ISSUED,
+  });
+  assert.equal(profile.achievements.certificates?.length, 3);
+  assert.deepEqual(
+    profile.achievements.certificates?.map((c) => c.verificationCode),
+    ['TH-PUB000000002', 'TH-PUB000000001', 'TH-PUB000000003'],
+  );
+  assert.equal(profile.achievements.certificates?.[0].awardTitle, 'Grand Prize');
+  assert.equal(profile.achievements.certificates?.[1].teamName, 'Echo Collective');
+  assert.equal(profile.achievements.certificates?.[1].awardTitle, null);
+
+  const serialized = JSON.stringify(profile);
+  for (const forbidden of [
+    'TH-REV000000004',
+    'Revoked Award',
+    'Secret internal revocation reason',
+    'cert_secret_id_',
+    'res_secret_id_',
+    'team_secret_id_',
+    'issuer_secret_id_',
+    'internal_user_id',
+  ]) {
+    assert.equal(serialized.includes(forbidden), false);
+  }
+
+  await assert.rejects(
+    () => service.getPublicProfileByUsername('private_cert_creator'),
+    NotFoundException,
+  );
 });

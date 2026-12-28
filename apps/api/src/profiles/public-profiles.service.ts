@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import {
   AccountStatus,
   BadgeStatus,
+  CertificateStatus,
   MediaProcessingStatus,
   OnboardingProgressState,
   ProfileVisibility,
@@ -192,6 +193,22 @@ export class PublicProfilesService {
                 },
               },
             },
+            receivedCompetitionCerts: {
+              where: {
+                status: CertificateStatus.ISSUED,
+              },
+              orderBy: [{ issuedAt: 'desc' }, { rankSnapshot: 'asc' }, { id: 'asc' }],
+              select: {
+                verificationCode: true,
+                competitionTitleSnapshot: true,
+                competitionSlugSnapshot: true,
+                participantType: true,
+                teamNameSnapshot: true,
+                rankSnapshot: true,
+                awardTitleSnapshot: true,
+                issuedAt: true,
+              },
+            },
           },
         },
       },
@@ -252,6 +269,7 @@ export class PublicProfilesService {
       portfolioItems: profile.user.portfolioItems ?? [],
       achievements: profile.user.achievements ?? [],
       earnedBadges: profile.user.earnedBadges ?? [],
+      competitionCertificates: profile.user.receivedCompetitionCerts ?? [],
     });
   }
 }

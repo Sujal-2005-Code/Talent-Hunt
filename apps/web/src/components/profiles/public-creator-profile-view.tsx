@@ -94,7 +94,9 @@ export function PublicCreatorProfileView({
   const portfolioItems = profile.portfolio.items;
   const achievementItems = profile.achievements.items;
   const officialBadges = profile.achievements.badges ?? [];
-  const hasAnyRecognition = achievementItems.length > 0 || officialBadges.length > 0;
+  const publicCertificates = profile.achievements.certificates ?? [];
+  const hasAnyRecognition =
+    achievementItems.length > 0 || officialBadges.length > 0 || publicCertificates.length > 0;
   const Wrapper = asContainer ? 'div' : 'main';
 
   return (
@@ -429,6 +431,11 @@ export function PublicCreatorProfileView({
               {officialBadges.length} {officialBadges.length === 1 ? 'badge' : 'badges'} ·{' '}
               {achievementItems.length}{' '}
               {achievementItems.length === 1 ? 'achievement' : 'achievements'}
+              {publicCertificates.length > 0
+                ? ` · ${publicCertificates.length} ${
+                    publicCertificates.length === 1 ? 'certificate' : 'certificates'
+                  }`
+                : ''}
             </span>
           ) : null}
         </div>
@@ -470,6 +477,69 @@ export function PublicCreatorProfileView({
                               Verified link: {award.relatedAchievementTitle}
                             </p>
                           ) : null}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {publicCertificates.length > 0 ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-medium uppercase tracking-wider text-muted-foreground">
+                    Official Competition Certificates
+                  </h3>
+                  <span className="th-caption">Verified by Talent Hunt</span>
+                </div>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {publicCertificates.map((cert) => (
+                    <Card key={cert.verificationCode} className="border-border bg-card">
+                      <CardContent className="flex flex-1 flex-col justify-between gap-3 p-5">
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="default" className="gap-1">
+                              <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                              <span>Official Certificate</span>
+                            </Badge>
+                            <Badge variant="outline">Rank #{cert.rank}</Badge>
+                            {cert.participantType === 'TEAM' ? (
+                              <Badge variant="outline">TEAM</Badge>
+                            ) : null}
+                          </div>
+
+                          <div>
+                            <h4 className="text-base font-medium text-foreground">
+                              {cert.awardTitle && cert.awardTitle.trim().length > 0
+                                ? cert.awardTitle
+                                : `Rank #${cert.rank} Recognition`}
+                            </h4>
+                            <p className="th-caption mt-0.5">{cert.competitionTitle}</p>
+                            {cert.participantType === 'TEAM' && cert.teamName ? (
+                              <p className="th-caption text-foreground">Team: {cert.teamName}</p>
+                            ) : null}
+                          </div>
+
+                          <p className="th-caption">
+                            Issued {formatRecognitionDate(cert.issuedAt)}
+                          </p>
+                          <p className="th-caption">
+                            Code:{' '}
+                            <span className="font-mono font-medium text-foreground">
+                              {cert.verificationCode}
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="border-t border-border pt-3">
+                          <Link
+                            href={`/certificates/${encodeURIComponent(cert.verificationCode)}`}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-foreground underline underline-offset-4"
+                          >
+                            <span>Verify Certificate</span>
+                            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Link>
                         </div>
                       </CardContent>
                     </Card>

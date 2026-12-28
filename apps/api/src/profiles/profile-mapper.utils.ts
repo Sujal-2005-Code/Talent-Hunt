@@ -4,6 +4,8 @@ import {
   AchievementVerificationStatus,
   BadgeCategory,
   BadgeStatus,
+  CertificateStatus,
+  CompetitionRegistrationType,
   MediaProcessingStatus,
   MediaResourceType,
   OnboardingProgressState,
@@ -16,6 +18,7 @@ import type {
   PublicCreatorProfile,
   PublicPortfolioItem,
   PublicProfileCategory,
+  PublicProfileCertificateItem,
   PublicProfileSkill,
 } from './public-profile.types';
 
@@ -82,6 +85,19 @@ export interface PublicBadgeMapperItem {
   } | null;
 }
 
+export interface PublicCertificateMapperItem {
+  id?: string;
+  status?: CertificateStatus;
+  verificationCode: string;
+  competitionTitleSnapshot: string;
+  competitionSlugSnapshot: string;
+  participantType: CompetitionRegistrationType;
+  teamNameSnapshot: string | null;
+  rankSnapshot: number;
+  awardTitleSnapshot: string | null;
+  issuedAt: Date;
+}
+
 export interface PublicProfileMapperInput {
   username: string;
   displayName: string;
@@ -108,6 +124,7 @@ export interface PublicProfileMapperInput {
   portfolioItems?: ReadonlyArray<PublicPortfolioMapperItem>;
   achievements?: ReadonlyArray<PublicAchievementMapperItem>;
   earnedBadges?: ReadonlyArray<PublicBadgeMapperItem>;
+  competitionCertificates?: ReadonlyArray<PublicCertificateMapperItem>;
 }
 
 export function buildPublicCreatorProfilePayload(
@@ -235,6 +252,31 @@ export function buildPublicCreatorProfilePayload(
           : null,
     }));
 
+  const publicCertificates: PublicProfileCertificateItem[] = (input.competitionCertificates ?? [])
+    .filter((cert) => cert.status === undefined || cert.status === CertificateStatus.ISSUED)
+    .slice()
+    .sort((a, b) => {
+      const issuedDiff = b.issuedAt.getTime() - a.issuedAt.getTime();
+      if (issuedDiff !== 0) {
+        return issuedDiff;
+      }
+      const rankDiff = a.rankSnapshot - b.rankSnapshot;
+      if (rankDiff !== 0) {
+        return rankDiff;
+      }
+      return (a.id ?? a.verificationCode).localeCompare(b.id ?? b.verificationCode);
+    })
+    .map((cert) => ({
+      verificationCode: cert.verificationCode,
+      competitionTitle: cert.competitionTitleSnapshot,
+      competitionSlug: cert.competitionSlugSnapshot,
+      participantType: cert.participantType,
+      teamName: cert.teamNameSnapshot ?? null,
+      rank: cert.rankSnapshot,
+      awardTitle: cert.awardTitleSnapshot ?? null,
+      issuedAt: cert.issuedAt.toISOString(),
+    }));
+
   return {
     username: input.username,
     displayName: input.displayName,
@@ -262,6 +304,7 @@ export function buildPublicCreatorProfilePayload(
     achievements: {
       items: publicAchievements,
       badges: publicBadges,
+      certificates: publicCertificates,
     },
   };
 }
