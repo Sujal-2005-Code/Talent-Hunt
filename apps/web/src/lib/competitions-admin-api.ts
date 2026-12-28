@@ -690,3 +690,91 @@ export async function listAdminCompetitions(
   });
   return response.data;
 }
+
+export type CertificateIssuanceScope = 'AWARDED' | 'TOP_3' | 'ALL_RANKED';
+export type CertificateStatus = 'ISSUED' | 'REVOKED';
+
+export interface AdminCertificateItem {
+  id: string;
+  verificationCode: string;
+  competitionId: string;
+  resultId: string;
+  recipientUserId: string;
+  recipientFullName: string;
+  recipientUsername: string | null;
+  participantType: 'INDIVIDUAL' | 'TEAM';
+  teamId: string | null;
+  teamName: string | null;
+  competitionTitle: string;
+  competitionSlug: string;
+  rank: number;
+  awardTitle: string | null;
+  status: CertificateStatus;
+  issuedById: string | null;
+  issuedAt: string;
+  revokedAt: string | null;
+  revokedById: string | null;
+  revokedReason: string | null;
+}
+
+export interface ListAdminCertificatesResponse {
+  competitionId: string;
+  competitionTitle: string;
+  competitionStatus: CompetitionStatus;
+  certificates: AdminCertificateItem[];
+}
+
+export interface IssueCertificatesResponse {
+  competitionId: string;
+  scope: CertificateIssuanceScope;
+  issuedCount: number;
+  alreadyIssuedCount: number;
+  skippedCount: number;
+  certificates: AdminCertificateItem[];
+}
+
+export interface RevokeCertificateResponse {
+  certificate: AdminCertificateItem;
+}
+
+export async function listAdminCompetitionCertificates(
+  competitionId: string,
+): Promise<ListAdminCertificatesResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<ListAdminCertificatesResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/certificates`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+    },
+  );
+  return response.data;
+}
+
+export async function issueAdminCompetitionCertificates(
+  competitionId: string,
+  scope: CertificateIssuanceScope,
+): Promise<IssueCertificatesResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<IssueCertificatesResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/certificates/issue`,
+    {
+      method: 'POST',
+      body: { scope },
+    },
+  );
+  return response.data;
+}
+
+export async function revokeAdminCompetitionCertificate(
+  competitionId: string,
+  certificateId: string,
+  reason: string,
+): Promise<RevokeCertificateResponse> {
+  const response = await apiFetch<ApiSuccessEnvelope<RevokeCertificateResponse>>(
+    `/api/admin/competitions/${encodeURIComponent(competitionId)}/certificates/${encodeURIComponent(certificateId)}/revoke`,
+    {
+      method: 'POST',
+      body: { reason },
+    },
+  );
+  return response.data;
+}

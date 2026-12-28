@@ -144,6 +144,17 @@ describe('Admin Competition Listing (/admin/competitions)', () => {
     );
     expect(resultsLinks[1]).toHaveAttribute('href', '/admin/competitions/comp_completed_2/results');
 
+    const certificatesLinks = screen.getAllByRole('link', { name: 'Certificates' });
+    expect(certificatesLinks).toHaveLength(2);
+    expect(certificatesLinks[0]).toHaveAttribute(
+      'href',
+      '/admin/competitions/comp%20draft%2F1%3Fx%3D2/certificates',
+    );
+    expect(certificatesLinks[1]).toHaveAttribute(
+      'href',
+      '/admin/competitions/comp_completed_2/certificates',
+    );
+
     const submissionsLinks = screen.getAllByRole('link', { name: 'Submissions' });
     expect(submissionsLinks).toHaveLength(2);
     expect(submissionsLinks[0]).toHaveAttribute(

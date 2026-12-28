@@ -183,6 +183,13 @@ function AdminCompetitionsContent() {
                         Results
                       </Link>
                     </Button>
+                    <Button variant="outline" size="sm" asChild>
+                      <Link
+                        href={`/admin/competitions/${encodeURIComponent(competition.id)}/certificates`}
+                      >
+                        Certificates
+                      </Link>
+                    </Button>
                   </div>
                 </CardContent>
               </Card>
