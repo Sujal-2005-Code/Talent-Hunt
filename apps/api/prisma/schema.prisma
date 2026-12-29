@@ -71,6 +71,15 @@ enum OrganizationMemberRole {
   @@map("organization_member_role")
 }
 
+enum OrganizationVerificationAuditAction {
+  SUBMITTED
+  RESUBMITTED
+  APPROVED
+  REJECTED
+
+  @@map("organization_verification_audit_action")
+}
+
 enum ProfileVisibility {
   PRIVATE
   PUBLIC
@@ -363,58 +372,60 @@ model User {
 
   sessions                    Session[]
   authTokens                  AuthToken[]
-  userRoles                   UserRoleAssignment[]            @relation("UserRoleTarget")
-  assignedRolesByMe           UserRoleAssignment[]            @relation("UserRoleAssigner")
-  roleAuditTargets            RoleAuditLog[]                  @relation("RoleAuditTarget")
-  roleAuditActors             RoleAuditLog[]                  @relation("RoleAuditActor")
+  userRoles                   UserRoleAssignment[]               @relation("UserRoleTarget")
+  assignedRolesByMe           UserRoleAssignment[]               @relation("UserRoleAssigner")
+  roleAuditTargets            RoleAuditLog[]                     @relation("RoleAuditTarget")
+  roleAuditActors             RoleAuditLog[]                     @relation("RoleAuditActor")
   userProfile                 UserProfile?
   talentProfile               TalentProfile?
   recruiterProfile            RecruiterProfile?
   mediaAssets                 MediaAsset[]
   portfolioItems              PortfolioItem[]
-  achievements                Achievement[]                   @relation("UserAchievements")
-  reviewedAchievements        Achievement[]                   @relation("AchievementReviewer")
-  achievementVerifications    AchievementVerificationAudit[]  @relation("AchievementAuditActor")
-  earnedBadges                UserBadge[]                     @relation("UserEarnedBadges")
-  awardedBadges               UserBadge[]                     @relation("BadgeAwarder")
-  posts                       Post[]                          @relation("UserPosts")
+  achievements                Achievement[]                      @relation("UserAchievements")
+  reviewedAchievements        Achievement[]                      @relation("AchievementReviewer")
+  achievementVerifications    AchievementVerificationAudit[]     @relation("AchievementAuditActor")
+  earnedBadges                UserBadge[]                        @relation("UserEarnedBadges")
+  awardedBadges               UserBadge[]                        @relation("BadgeAwarder")
+  posts                       Post[]                             @relation("UserPosts")
   postLikes                   PostLike[]
   postBookmarks               PostBookmark[]
-  comments                    PostComment[]                   @relation("UserComments")
-  moderatedComments           PostComment[]                   @relation("CommentModerator")
-  following                   Follow[]                        @relation("UserFollowing")
-  followers                   Follow[]                        @relation("UserFollowers")
-  createdCompetitions         Competition[]                   @relation("CompetitionCreator")
-  publishedCompetitions       Competition[]                   @relation("CompetitionPublisher")
-  cancelledCompetitions       Competition[]                   @relation("CompetitionCanceller")
-  competitionAuditLogs        CompetitionAuditLog[]           @relation("CompetitionAuditActor")
-  competitionRegistrations    CompetitionRegistration[]       @relation("UserCompetitionRegistrations")
-  ledCompetitionTeams         CompetitionTeam[]               @relation("CompetitionTeamLeader")
-  competitionTeamMemberships  CompetitionTeamMember[]         @relation("CompetitionTeamMembership")
-  sentCompetitionTeamInvites  CompetitionTeamMember[]         @relation("CompetitionTeamInviter")
-  competitionTeamAuditActors  CompetitionTeamAuditLog[]       @relation("CompetitionTeamAuditActor")
-  competitionTeamAuditTargets CompetitionTeamAuditLog[]       @relation("CompetitionTeamAuditTarget")
-  createdSubmissions          CompetitionSubmission[]         @relation("CompetitionSubmissionCreator")
-  submittedSubmissions        CompetitionSubmission[]         @relation("CompetitionSubmissionSubmitter")
-  lockedSubmissions           CompetitionSubmission[]         @relation("CompetitionSubmissionLocker")
-  disqualifiedSubmissions     CompetitionSubmission[]         @relation("CompetitionSubmissionDisqualifier")
-  submittedSubmissionVersions CompetitionSubmissionVersion[]  @relation("CompetitionSubmissionVersionSubmitter")
-  submissionAuditLogs         CompetitionSubmissionAuditLog[] @relation("CompetitionSubmissionAuditActor")
-  competitionJudges           CompetitionJudge[]              @relation("CompetitionJudgeUser")
-  assignedCompetitionJudges   CompetitionJudge[]              @relation("CompetitionJudgeAssigner")
-  removedCompetitionJudges    CompetitionJudge[]              @relation("CompetitionJudgeRemover")
-  assignedJudgeSubmissions    SubmissionJudgeAssignment[]     @relation("SubmissionJudgeAssignmentAssigner")
-  removedJudgeSubmissions     SubmissionJudgeAssignment[]     @relation("SubmissionJudgeAssignmentRemover")
-  reviewedJudgeConflicts      JudgeConflictDeclaration[]      @relation("JudgeConflictReviewer")
-  createdScoreRevisions       SubmissionScoreRevision[]       @relation("SubmissionScoreRevisionCreator")
-  judgingAuditLogs            JudgingAuditLog[]               @relation("JudgingAuditActor")
-  publishedCompetitionResults CompetitionResult[]             @relation("CompetitionResultPublisher")
-  receivedCompetitionCerts    CompetitionCertificate[]        @relation("CompetitionCertificateRecipient")
-  issuedCompetitionCerts      CompetitionCertificate[]        @relation("CompetitionCertificateIssuer")
-  revokedCompetitionCerts     CompetitionCertificate[]        @relation("CompetitionCertificateRevoker")
-  ownedOrganizations          Organization[]                  @relation("OrganizationOwner")
-  verifiedOrganizations       Organization[]                  @relation("OrganizationVerifier")
-  organizationMemberships     OrganizationMember[]            @relation("OrganizationMembership")
+  comments                    PostComment[]                      @relation("UserComments")
+  moderatedComments           PostComment[]                      @relation("CommentModerator")
+  following                   Follow[]                           @relation("UserFollowing")
+  followers                   Follow[]                           @relation("UserFollowers")
+  createdCompetitions         Competition[]                      @relation("CompetitionCreator")
+  publishedCompetitions       Competition[]                      @relation("CompetitionPublisher")
+  cancelledCompetitions       Competition[]                      @relation("CompetitionCanceller")
+  competitionAuditLogs        CompetitionAuditLog[]              @relation("CompetitionAuditActor")
+  competitionRegistrations    CompetitionRegistration[]          @relation("UserCompetitionRegistrations")
+  ledCompetitionTeams         CompetitionTeam[]                  @relation("CompetitionTeamLeader")
+  competitionTeamMemberships  CompetitionTeamMember[]            @relation("CompetitionTeamMembership")
+  sentCompetitionTeamInvites  CompetitionTeamMember[]            @relation("CompetitionTeamInviter")
+  competitionTeamAuditActors  CompetitionTeamAuditLog[]          @relation("CompetitionTeamAuditActor")
+  competitionTeamAuditTargets CompetitionTeamAuditLog[]          @relation("CompetitionTeamAuditTarget")
+  createdSubmissions          CompetitionSubmission[]            @relation("CompetitionSubmissionCreator")
+  submittedSubmissions        CompetitionSubmission[]            @relation("CompetitionSubmissionSubmitter")
+  lockedSubmissions           CompetitionSubmission[]            @relation("CompetitionSubmissionLocker")
+  disqualifiedSubmissions     CompetitionSubmission[]            @relation("CompetitionSubmissionDisqualifier")
+  submittedSubmissionVersions CompetitionSubmissionVersion[]     @relation("CompetitionSubmissionVersionSubmitter")
+  submissionAuditLogs         CompetitionSubmissionAuditLog[]    @relation("CompetitionSubmissionAuditActor")
+  competitionJudges           CompetitionJudge[]                 @relation("CompetitionJudgeUser")
+  assignedCompetitionJudges   CompetitionJudge[]                 @relation("CompetitionJudgeAssigner")
+  removedCompetitionJudges    CompetitionJudge[]                 @relation("CompetitionJudgeRemover")
+  assignedJudgeSubmissions    SubmissionJudgeAssignment[]        @relation("SubmissionJudgeAssignmentAssigner")
+  removedJudgeSubmissions     SubmissionJudgeAssignment[]        @relation("SubmissionJudgeAssignmentRemover")
+  reviewedJudgeConflicts      JudgeConflictDeclaration[]         @relation("JudgeConflictReviewer")
+  createdScoreRevisions       SubmissionScoreRevision[]          @relation("SubmissionScoreRevisionCreator")
+  judgingAuditLogs            JudgingAuditLog[]                  @relation("JudgingAuditActor")
+  publishedCompetitionResults CompetitionResult[]                @relation("CompetitionResultPublisher")
+  receivedCompetitionCerts    CompetitionCertificate[]           @relation("CompetitionCertificateRecipient")
+  issuedCompetitionCerts      CompetitionCertificate[]           @relation("CompetitionCertificateIssuer")
+  revokedCompetitionCerts     CompetitionCertificate[]           @relation("CompetitionCertificateRevoker")
+  ownedOrganizations          Organization[]                     @relation("OrganizationOwner")
+  verifiedOrganizations       Organization[]                     @relation("OrganizationVerifier")
+  submittedOrgVerifications   Organization[]                     @relation("OrganizationVerificationSubmitter")
+  organizationMemberships     OrganizationMember[]               @relation("OrganizationMembership")
+  orgVerificationAudits       OrganizationVerificationAuditLog[] @relation("OrganizationVerificationAuditActor")
 
   @@index([status])
   @@index([createdAt])
@@ -1574,29 +1585,57 @@ model CompetitionCertificate {
 }
 
 model Organization {
-  id                 String                         @id @default(cuid())
-  slug               String                         @unique @db.VarChar(80)
-  name               String                         @db.VarChar(120)
-  organizationType   OrganizationType               @map("organization_type")
-  description        String?                        @db.VarChar(1000)
-  logoMediaId        String?                        @map("logo_media_id")
-  websiteUrl         String?                        @map("website_url") @db.VarChar(300)
-  verificationStatus OrganizationVerificationStatus @default(UNVERIFIED) @map("verification_status")
-  verifiedAt         DateTime?                      @map("verified_at")
-  verifiedById       String?                        @map("verified_by_id")
-  ownerId            String                         @map("owner_id")
-  createdAt          DateTime                       @default(now()) @map("created_at")
-  updatedAt          DateTime                       @updatedAt @map("updated_at")
+  id                        String                         @id @default(cuid())
+  slug                      String                         @unique @db.VarChar(80)
+  name                      String                         @db.VarChar(120)
+  organizationType          OrganizationType               @map("organization_type")
+  description               String?                        @db.VarChar(1000)
+  logoMediaId               String?                        @map("logo_media_id")
+  websiteUrl                String?                        @map("website_url") @db.VarChar(300)
+  verificationStatus        OrganizationVerificationStatus @default(UNVERIFIED) @map("verification_status")
+  verifiedAt                DateTime?                      @map("verified_at")
+  verifiedById              String?                        @map("verified_by_id")
+  verificationContactEmail  String?                        @map("verification_contact_email") @db.VarChar(255)
+  verificationEvidenceUrl   String?                        @map("verification_evidence_url") @db.VarChar(500)
+  verificationSummary       String?                        @map("verification_summary") @db.VarChar(1000)
+  verificationSubmittedAt   DateTime?                      @map("verification_submitted_at")
+  verificationSubmittedById String?                        @map("verification_submitted_by_id")
+  rejectionReason           String?                        @map("rejection_reason") @db.VarChar(500)
+  ownerId                   String                         @map("owner_id")
+  createdAt                 DateTime                       @default(now()) @map("created_at")
+  updatedAt                 DateTime                       @updatedAt @map("updated_at")
 
-  owner      User                 @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
-  verifiedBy User?                @relation("OrganizationVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
-  logoMedia  MediaAsset?          @relation(fields: [logoMediaId], references: [id], onDelete: SetNull)
-  members    OrganizationMember[]
+  owner                   User                               @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  verifiedBy              User?                              @relation("OrganizationVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verificationSubmittedBy User?                              @relation("OrganizationVerificationSubmitter", fields: [verificationSubmittedById], references: [id], onDelete: SetNull)
+  logoMedia               MediaAsset?                        @relation(fields: [logoMediaId], references: [id], onDelete: SetNull)
+  members                 OrganizationMember[]
+  verificationAudits      OrganizationVerificationAuditLog[]
 
   @@index([ownerId])
   @@index([verificationStatus])
   @@index([logoMediaId])
+  @@index([verificationStatus, verificationSubmittedAt])
   @@map("organizations")
+}
+
+model OrganizationVerificationAuditLog {
+  id                String                              @id @default(cuid())
+  organizationId    String                              @map("organization_id")
+  actorUserId       String                              @map("actor_user_id")
+  action            OrganizationVerificationAuditAction
+  previousStatus    OrganizationVerificationStatus      @map("previous_status")
+  newStatus         OrganizationVerificationStatus      @map("new_status")
+  reason            String?                             @db.VarChar(500)
+  evidenceReference String?                             @map("evidence_reference") @db.VarChar(500)
+  createdAt         DateTime                            @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User         @relation("OrganizationVerificationAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, createdAt])
+  @@index([actorUserId])
+  @@map("organization_verification_audit_logs")
 }
 
 model OrganizationMember {

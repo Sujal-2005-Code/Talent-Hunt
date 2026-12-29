@@ -20,10 +20,12 @@ import { CurrentUser, RequirePermissions, RequireRoles } from '../rbac/rbac.deco
 import { RbacGuard } from '../rbac/rbac.guard';
 import { AddOrganizationMemberDto } from './dto/add-organization-member.dto';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
+import { SubmitOrganizationVerificationDto } from './dto/submit-organization-verification.dto';
 import { UpdateOrganizationDto } from './dto/update-organization.dto';
 import {
   type MyOrganizationResponse,
   type OrganizationMemberResponse,
+  type OrganizationVerificationSubmissionResponse,
   OrganizationsService,
   type PublicOrganizationResponse,
 } from './organizations.service';
@@ -94,6 +96,20 @@ export class OrganizationsController {
     @Param('memberId') memberId: string,
   ): Promise<ApiSuccessResponse<{ removedMemberId: string }>> {
     const data = await this.organizationsService.removeMember(user, id, memberId);
+    return createSuccessResponse(data);
+  }
+
+  @Post(':id/verification/submit')
+  @UseGuards(SessionAuthGuard, RbacGuard, OriginCsrfGuard)
+  @RequireRoles(UserRole.RECRUITER)
+  @RequirePermissions('recruiter:manage_org')
+  @HttpCode(HttpStatus.OK)
+  async submitVerification(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: SubmitOrganizationVerificationDto,
+  ): Promise<ApiSuccessResponse<OrganizationVerificationSubmissionResponse>> {
+    const data = await this.organizationsService.submitVerification(user, id, dto);
     return createSuccessResponse(data);
   }
 

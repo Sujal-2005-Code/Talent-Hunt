@@ -34,6 +34,7 @@ export const PERMISSION_KEYS = [
   'competition:disqualify',
   'talent:discover',
   'recruiter:manage_org',
+  'organization:verify',
   'opportunity:manage_self',
   'competition:view_assigned',
   'competition:score_assigned',
@@ -133,6 +134,10 @@ export const PERMISSION_DEFINITIONS: readonly PermissionDefinition[] = [
   },
   { key: 'talent:discover', description: 'Access recruiter talent discovery workflows' },
   { key: 'recruiter:manage_org', description: 'Manage organization and recruiter profile' },
+  {
+    key: 'organization:verify',
+    description: 'Review and approve or reject organization verification requests',
+  },
   { key: 'opportunity:manage_self', description: 'Create and manage own opportunity listings' },
   { key: 'competition:view_assigned', description: 'View assigned competition submissions' },
   { key: 'competition:score_assigned', description: 'Evaluate assigned competition submissions' },

@@ -12,6 +12,7 @@ import {
   MediaResourceType,
   OrganizationMemberRole,
   OrganizationType,
+  OrganizationVerificationAuditAction,
   OrganizationVerificationStatus,
   Prisma,
 } from '@prisma/client';
@@ -19,6 +20,12 @@ import type { SessionAuthenticatedUser } from '../auth/session.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AddOrganizationMemberDto } from './dto/add-organization-member.dto';
 import { type CreateOrganizationDto, ORGANIZATION_SLUG_REGEX } from './dto/create-organization.dto';
+import type { ListAdminOrganizationsQueryDto } from './dto/list-admin-organizations-query.dto';
+import type {
+  ApproveOrganizationVerificationDto,
+  RejectOrganizationVerificationDto,
+} from './dto/review-organization-verification.dto';
+import type { SubmitOrganizationVerificationDto } from './dto/submit-organization-verification.dto';
 import type { UpdateOrganizationDto } from './dto/update-organization.dto';
 
 const ID_FORMAT_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
@@ -79,6 +86,79 @@ export interface PublicOrganizationResponse {
   verificationStatus: OrganizationVerificationStatus;
   verifiedAt: string | null;
   isVerified: boolean;
+}
+
+export interface OrganizationVerificationSubmissionResponse {
+  organization: MyOrganizationResponse;
+  verification: {
+    contactEmail: string;
+    evidenceUrl: string;
+    summary: string;
+    submittedAt: string;
+    submittedById: string;
+  };
+}
+
+export interface AdminOrganizationAuditItem {
+  id: string;
+  action: OrganizationVerificationAuditAction;
+  previousStatus: OrganizationVerificationStatus;
+  newStatus: OrganizationVerificationStatus;
+  actorUserId: string;
+  actorFullName: string;
+  reason: string | null;
+  evidenceReference: string | null;
+  createdAt: string;
+}
+
+export interface AdminOrganizationSummary {
+  id: string;
+  slug: string;
+  name: string;
+  organizationType: OrganizationType;
+  websiteUrl: string | null;
+  verificationStatus: OrganizationVerificationStatus;
+  verificationSubmittedAt: string | null;
+  verifiedAt: string | null;
+  ownerId: string;
+  ownerFullName: string;
+  createdAt: string;
+}
+
+export interface AdminOrganizationsListResponse {
+  organizations: AdminOrganizationSummary[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface AdminOrganizationDetailResponse {
+  organization: {
+    id: string;
+    slug: string;
+    name: string;
+    organizationType: OrganizationType;
+    description: string | null;
+    websiteUrl: string | null;
+    logoUrl: string | null;
+    verificationStatus: OrganizationVerificationStatus;
+    verificationContactEmail: string | null;
+    verificationEvidenceUrl: string | null;
+    verificationSummary: string | null;
+    verificationSubmittedAt: string | null;
+    verificationSubmittedById: string | null;
+    verifiedAt: string | null;
+    verifiedById: string | null;
+    rejectionReason: string | null;
+    ownerId: string;
+    ownerFullName: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+  audits: AdminOrganizationAuditItem[];
 }
 
 @Injectable()
@@ -565,6 +645,427 @@ export class OrganizationsService {
       throw new BadRequestException(`Invalid ${label} identifier.`);
     }
     return trimmed;
+  }
+
+  async submitVerification(
+    authUser: SessionAuthenticatedUser,
+    rawOrganizationId: string,
+    dto: SubmitOrganizationVerificationDto,
+  ): Promise<OrganizationVerificationSubmissionResponse> {
+    const organizationId = this.validateId(rawOrganizationId, 'organization');
+
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string;
+          verificationStatus: OrganizationVerificationStatus;
+        }>
+      >`
+        SELECT id, verification_status AS "verificationStatus"
+        FROM organizations
+        WHERE id = ${organizationId}
+        FOR UPDATE
+      `;
+
+      const existing = locked[0];
+      if (!existing) {
+        throw new NotFoundException('Organization not found.');
+      }
+
+      const membership = await tx.organizationMember.findUnique({
+        where: {
+          organizationId_userId: {
+            organizationId,
+            userId: authUser.id,
+          },
+        },
+        select: { role: true },
+      });
+
+      if (!membership) {
+        throw new ForbiddenException('You are not a member of this organization.');
+      }
+
+      if (
+        membership.role !== OrganizationMemberRole.OWNER &&
+        membership.role !== OrganizationMemberRole.ADMIN
+      ) {
+        throw new ForbiddenException(
+          'Only organization owners or admins can submit verification requests.',
+        );
+      }
+
+      if (existing.verificationStatus === OrganizationVerificationStatus.PENDING) {
+        throw new ConflictException('Organization verification is already pending review.');
+      }
+
+      if (existing.verificationStatus === OrganizationVerificationStatus.VERIFIED) {
+        throw new ConflictException('Organization is already verified.');
+      }
+
+      const now = new Date();
+      const auditAction =
+        existing.verificationStatus === OrganizationVerificationStatus.REJECTED
+          ? OrganizationVerificationAuditAction.RESUBMITTED
+          : OrganizationVerificationAuditAction.SUBMITTED;
+
+      const updated = await tx.organization.update({
+        where: { id: organizationId },
+        data: {
+          verificationStatus: OrganizationVerificationStatus.PENDING,
+          verificationContactEmail: dto.contactEmail,
+          verificationEvidenceUrl: dto.evidenceUrl,
+          verificationSummary: dto.summary,
+          verificationSubmittedAt: now,
+          verificationSubmittedById: authUser.id,
+          rejectionReason: null,
+        },
+        include: {
+          logoMedia: {
+            select: {
+              secureUrl: true,
+              status: true,
+              deletedAt: true,
+            },
+          },
+        },
+      });
+
+      await tx.organizationVerificationAuditLog.create({
+        data: {
+          organizationId,
+          actorUserId: authUser.id,
+          action: auditAction,
+          previousStatus: existing.verificationStatus,
+          newStatus: OrganizationVerificationStatus.PENDING,
+          evidenceReference: dto.evidenceUrl,
+        },
+      });
+
+      return {
+        organization: this.toMyOrganizationResponse(updated, membership.role),
+        verification: {
+          contactEmail: dto.contactEmail,
+          evidenceUrl: dto.evidenceUrl,
+          summary: dto.summary,
+          submittedAt: now.toISOString(),
+          submittedById: authUser.id,
+        },
+      };
+    });
+  }
+
+  async listAdminOrganizations(
+    query: ListAdminOrganizationsQueryDto,
+  ): Promise<AdminOrganizationsListResponse> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const where: Prisma.OrganizationWhereInput = {
+      verificationStatus: query.status ?? OrganizationVerificationStatus.PENDING,
+    };
+
+    const [total, rows] = await Promise.all([
+      this.prisma.organization.count({ where }),
+      this.prisma.organization.findMany({
+        where,
+        orderBy: [{ verificationSubmittedAt: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: {
+          id: true,
+          slug: true,
+          name: true,
+          organizationType: true,
+          websiteUrl: true,
+          verificationStatus: true,
+          verificationSubmittedAt: true,
+          verifiedAt: true,
+          ownerId: true,
+          createdAt: true,
+          owner: {
+            select: {
+              fullName: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      organizations: rows.map((row) => ({
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        organizationType: row.organizationType,
+        websiteUrl: row.websiteUrl,
+        verificationStatus: row.verificationStatus,
+        verificationSubmittedAt: row.verificationSubmittedAt
+          ? row.verificationSubmittedAt.toISOString()
+          : null,
+        verifiedAt: row.verifiedAt ? row.verifiedAt.toISOString() : null,
+        ownerId: row.ownerId,
+        ownerFullName: row.owner.fullName,
+        createdAt: row.createdAt.toISOString(),
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async getAdminOrganizationDetail(
+    rawOrganizationId: string,
+  ): Promise<AdminOrganizationDetailResponse> {
+    const organizationId = this.validateId(rawOrganizationId, 'organization');
+    return this.queryAdminOrganizationDetail(this.prisma, organizationId);
+  }
+
+  async approveVerification(
+    authUser: SessionAuthenticatedUser,
+    rawOrganizationId: string,
+    dto: ApproveOrganizationVerificationDto = {},
+  ): Promise<AdminOrganizationDetailResponse> {
+    const organizationId = this.validateId(rawOrganizationId, 'organization');
+
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string;
+          ownerId: string;
+          verificationSubmittedById: string | null;
+          verificationStatus: OrganizationVerificationStatus;
+          verificationEvidenceUrl: string | null;
+        }>
+      >`
+        SELECT
+          id,
+          owner_id AS "ownerId",
+          verification_submitted_by_id AS "verificationSubmittedById",
+          verification_status AS "verificationStatus",
+          verification_evidence_url AS "verificationEvidenceUrl"
+        FROM organizations
+        WHERE id = ${organizationId}
+        FOR UPDATE
+      `;
+
+      const existing = locked[0];
+      if (!existing) {
+        throw new NotFoundException('Organization not found.');
+      }
+
+      await this.assertNoSelfVerificationReview(tx, authUser.id, existing);
+
+      if (existing.verificationStatus !== OrganizationVerificationStatus.PENDING) {
+        throw new ConflictException(
+          `Only PENDING organizations can be approved (current status: ${existing.verificationStatus}).`,
+        );
+      }
+
+      const now = new Date();
+      await tx.organization.update({
+        where: { id: organizationId },
+        data: {
+          verificationStatus: OrganizationVerificationStatus.VERIFIED,
+          verifiedAt: now,
+          verifiedById: authUser.id,
+          rejectionReason: null,
+        },
+      });
+
+      await tx.organizationVerificationAuditLog.create({
+        data: {
+          organizationId,
+          actorUserId: authUser.id,
+          action: OrganizationVerificationAuditAction.APPROVED,
+          previousStatus: existing.verificationStatus,
+          newStatus: OrganizationVerificationStatus.VERIFIED,
+          reason: dto.note ?? null,
+          evidenceReference: existing.verificationEvidenceUrl,
+        },
+      });
+
+      return this.queryAdminOrganizationDetail(tx, organizationId);
+    });
+  }
+
+  async rejectVerification(
+    authUser: SessionAuthenticatedUser,
+    rawOrganizationId: string,
+    dto: RejectOrganizationVerificationDto,
+  ): Promise<AdminOrganizationDetailResponse> {
+    const organizationId = this.validateId(rawOrganizationId, 'organization');
+
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          id: string;
+          ownerId: string;
+          verificationSubmittedById: string | null;
+          verificationStatus: OrganizationVerificationStatus;
+          verificationEvidenceUrl: string | null;
+        }>
+      >`
+        SELECT
+          id,
+          owner_id AS "ownerId",
+          verification_submitted_by_id AS "verificationSubmittedById",
+          verification_status AS "verificationStatus",
+          verification_evidence_url AS "verificationEvidenceUrl"
+        FROM organizations
+        WHERE id = ${organizationId}
+        FOR UPDATE
+      `;
+
+      const existing = locked[0];
+      if (!existing) {
+        throw new NotFoundException('Organization not found.');
+      }
+
+      await this.assertNoSelfVerificationReview(tx, authUser.id, existing);
+
+      if (existing.verificationStatus !== OrganizationVerificationStatus.PENDING) {
+        throw new ConflictException(
+          `Only PENDING organizations can be rejected (current status: ${existing.verificationStatus}).`,
+        );
+      }
+
+      await tx.organization.update({
+        where: { id: organizationId },
+        data: {
+          verificationStatus: OrganizationVerificationStatus.REJECTED,
+          verifiedAt: null,
+          verifiedById: null,
+          rejectionReason: dto.reason,
+        },
+      });
+
+      await tx.organizationVerificationAuditLog.create({
+        data: {
+          organizationId,
+          actorUserId: authUser.id,
+          action: OrganizationVerificationAuditAction.REJECTED,
+          previousStatus: existing.verificationStatus,
+          newStatus: OrganizationVerificationStatus.REJECTED,
+          reason: dto.reason,
+          evidenceReference: existing.verificationEvidenceUrl,
+        },
+      });
+
+      return this.queryAdminOrganizationDetail(tx, organizationId);
+    });
+  }
+
+  private async assertNoSelfVerificationReview(
+    tx: Prisma.TransactionClient,
+    reviewerUserId: string,
+    org: {
+      id: string;
+      ownerId: string;
+      verificationSubmittedById: string | null;
+    },
+  ): Promise<void> {
+    if (org.ownerId === reviewerUserId || org.verificationSubmittedById === reviewerUserId) {
+      throw new ForbiddenException(
+        'Conflict of interest: organization owners or submitters cannot review their own verification.',
+      );
+    }
+
+    const member = await tx.organizationMember.findUnique({
+      where: {
+        organizationId_userId: {
+          organizationId: org.id,
+          userId: reviewerUserId,
+        },
+      },
+      select: { id: true },
+    });
+
+    if (member) {
+      throw new ForbiddenException(
+        'Conflict of interest: organization members cannot review verification for their own organization.',
+      );
+    }
+  }
+
+  private async queryAdminOrganizationDetail(
+    db: Prisma.TransactionClient | PrismaService,
+    organizationId: string,
+  ): Promise<AdminOrganizationDetailResponse> {
+    const org = await db.organization.findUnique({
+      where: { id: organizationId },
+      include: {
+        owner: {
+          select: { fullName: true },
+        },
+        logoMedia: {
+          select: {
+            secureUrl: true,
+            status: true,
+            deletedAt: true,
+          },
+        },
+        verificationAudits: {
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          include: {
+            actor: {
+              select: { fullName: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!org) {
+      throw new NotFoundException('Organization not found.');
+    }
+
+    const logoUrl =
+      org.logoMedia &&
+      org.logoMedia.deletedAt === null &&
+      org.logoMedia.status === MediaProcessingStatus.READY
+        ? (org.logoMedia.secureUrl ?? null)
+        : null;
+
+    return {
+      organization: {
+        id: org.id,
+        slug: org.slug,
+        name: org.name,
+        organizationType: org.organizationType,
+        description: org.description,
+        websiteUrl: org.websiteUrl,
+        logoUrl,
+        verificationStatus: org.verificationStatus,
+        verificationContactEmail: org.verificationContactEmail,
+        verificationEvidenceUrl: org.verificationEvidenceUrl,
+        verificationSummary: org.verificationSummary,
+        verificationSubmittedAt: org.verificationSubmittedAt
+          ? org.verificationSubmittedAt.toISOString()
+          : null,
+        verificationSubmittedById: org.verificationSubmittedById,
+        verifiedAt: org.verifiedAt ? org.verifiedAt.toISOString() : null,
+        verifiedById: org.verifiedById,
+        rejectionReason: org.rejectionReason,
+        ownerId: org.ownerId,
+        ownerFullName: org.owner.fullName,
+        createdAt: org.createdAt.toISOString(),
+        updatedAt: org.updatedAt.toISOString(),
+      },
+      audits: org.verificationAudits.map((audit) => ({
+        id: audit.id,
+        action: audit.action,
+        previousStatus: audit.previousStatus,
+        newStatus: audit.newStatus,
+        actorUserId: audit.actorUserId,
+        actorFullName: audit.actor.fullName,
+        reason: audit.reason,
+        evidenceReference: audit.evidenceReference,
+        createdAt: audit.createdAt.toISOString(),
+      })),
+    };
   }
 
   private rethrowKnownPrismaError(error: unknown): void {
