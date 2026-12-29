@@ -25,6 +25,7 @@ import { UpdateOrganizationDto } from './dto/update-organization.dto';
 import {
   type MyOrganizationResponse,
   type OrganizationMemberResponse,
+  type OrganizationMemberSummary,
   type OrganizationVerificationSubmissionResponse,
   OrganizationsService,
   type PublicOrganizationResponse,
@@ -69,6 +70,19 @@ export class OrganizationsController {
     @Body() dto: UpdateOrganizationDto,
   ): Promise<ApiSuccessResponse<{ organization: MyOrganizationResponse }>> {
     const data = await this.organizationsService.updateOrganization(user, id, dto);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':id/members')
+  @UseGuards(SessionAuthGuard, RbacGuard)
+  @RequireRoles(UserRole.RECRUITER)
+  @RequirePermissions('recruiter:manage_org')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listMembers(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('id') id: string,
+  ): Promise<ApiSuccessResponse<{ members: OrganizationMemberSummary[] }>> {
+    const data = await this.organizationsService.listMembers(user, id);
     return createSuccessResponse(data);
   }
 

@@ -374,6 +374,27 @@ test('organization verification workflow: submit, reject, resubmit, approve, sel
     assert.equal(rejected.organization.rejectionReason, 'Registry URL returned 404');
     assert.equal(rejected.organization.verifiedAt, null);
 
+    // OWNER and ADMIN receive rejectionReason and verificationSubmittedAt; MEMBER receives null
+    const ownerViewAfterReject = await service.listMyOrganizations(ownerUser);
+    assert.equal(
+      ownerViewAfterReject.organizations[0].rejectionReason,
+      'Registry URL returned 404',
+    );
+    assert.ok(ownerViewAfterReject.organizations[0].verificationSubmittedAt);
+    assert.equal(JSON.stringify(ownerViewAfterReject).includes('legal@veritas.example.org'), false);
+    assert.equal(JSON.stringify(ownerViewAfterReject).includes('registry-1'), false);
+
+    const adminViewAfterReject = await service.listMyOrganizations(adminMemberUser);
+    assert.equal(
+      adminViewAfterReject.organizations[0].rejectionReason,
+      'Registry URL returned 404',
+    );
+    assert.ok(adminViewAfterReject.organizations[0].verificationSubmittedAt);
+
+    const memberViewAfterReject = await service.listMyOrganizations(plainMemberUser);
+    assert.equal(memberViewAfterReject.organizations[0].rejectionReason, null);
+    assert.equal(memberViewAfterReject.organizations[0].verificationSubmittedAt, null);
+
     // Public profile still masks reviewer-only rejectionReason & evidence
     const publicRejected = await service.getPublicOrganizationBySlug('veritas-talent');
     assert.equal(publicRejected.verificationStatus, OrganizationVerificationStatus.REJECTED);

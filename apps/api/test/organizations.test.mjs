@@ -165,6 +165,10 @@ test('organization DTOs, controller metadata, and recruiter permissions enforce 
     'me',
   );
   assert.equal(
+    Reflect.getMetadata(PATH_METADATA, OrganizationsController.prototype.listMembers),
+    ':id/members',
+  );
+  assert.equal(
     Reflect.getMetadata(PATH_METADATA, OrganizationsController.prototype.getPublicOrganization),
     ':slug',
   );
@@ -175,6 +179,12 @@ test('organization DTOs, controller metadata, and recruiter permissions enforce 
     reflector.get(PERMISSIONS_KEY, OrganizationsController.prototype.createOrganization),
     ['recruiter:manage_org'],
   );
+  assert.deepEqual(reflector.get(ROLES_KEY, OrganizationsController.prototype.listMembers), [
+    UserRole.RECRUITER,
+  ]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, OrganizationsController.prototype.listMembers), [
+    'recruiter:manage_org',
+  ]);
 
   const headers =
     Reflect.getMetadata(
@@ -183,6 +193,14 @@ test('organization DTOs, controller metadata, and recruiter permissions enforce 
     ) ?? [];
   assert.ok(
     headers.some(
+      (header) =>
+        header.name === 'Cache-Control' && header.value === 'no-store, max-age=0, must-revalidate',
+    ),
+  );
+  const memberHeaders =
+    Reflect.getMetadata(HEADERS_METADATA, OrganizationsController.prototype.listMembers) ?? [];
+  assert.ok(
+    memberHeaders.some(
       (header) =>
         header.name === 'Cache-Control' && header.value === 'no-store, max-age=0, must-revalidate',
     ),
@@ -451,6 +469,30 @@ test('organizations lifecycle: creation, slug uniqueness, membership authorizati
       addedPlain.member.id,
     );
     assert.equal(removed.removedMemberId, addedPlain.member.id);
+
+    // Active organization members can list members without exposing emails; outsiders and invalid/missing IDs are rejected
+    const membersList = await service.listMembers(adminMemberUser, created.organization.id);
+    assert.equal(membersList.members.length, 2);
+    for (const member of membersList.members) {
+      assert.deepEqual(Object.keys(member).sort(), [
+        'fullName',
+        'id',
+        'organizationId',
+        'role',
+        'userId',
+      ]);
+    }
+    assert.equal(JSON.stringify(membersList).includes('@example.test'), false);
+
+    await assert.rejects(
+      () => service.listMembers(outsiderUser, created.organization.id),
+      ForbiddenException,
+    );
+    await assert.rejects(() => service.listMembers(ownerUser, 'invalid id!'), BadRequestException);
+    await assert.rejects(
+      () => service.listMembers(ownerUser, 'org_does_not_exist'),
+      NotFoundException,
+    );
 
     // Public organization lookup returns strictly allowlisted fields and omits internal IDs/members
     const publicOrg = await service.getPublicOrganizationBySlug('PRISM-ACOUSTIC');

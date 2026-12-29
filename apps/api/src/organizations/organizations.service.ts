@@ -59,10 +59,20 @@ export interface MyOrganizationResponse {
   websiteUrl: string | null;
   verificationStatus: OrganizationVerificationStatus;
   verifiedAt: string | null;
+  verificationSubmittedAt: string | null;
+  rejectionReason: string | null;
   ownerId: string;
   membershipRole: OrganizationMemberRole;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OrganizationMemberSummary {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: OrganizationMemberRole;
+  fullName: string;
 }
 
 export interface OrganizationMemberResponse {
@@ -504,6 +514,61 @@ export class OrganizationsService {
     });
   }
 
+  async listMembers(
+    authUser: SessionAuthenticatedUser,
+    rawOrganizationId: string,
+  ): Promise<{ members: OrganizationMemberSummary[] }> {
+    const organizationId = this.validateId(rawOrganizationId, 'organization');
+
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { id: true },
+    });
+    if (!organization) {
+      throw new NotFoundException('Organization not found.');
+    }
+
+    const membership = await this.prisma.organizationMember.findUnique({
+      where: {
+        organizationId_userId: {
+          organizationId,
+          userId: authUser.id,
+        },
+      },
+      select: { role: true },
+    });
+
+    if (!membership) {
+      throw new ForbiddenException('You are not a member of this organization.');
+    }
+
+    const rows = await this.prisma.organizationMember.findMany({
+      where: { organizationId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        organizationId: true,
+        userId: true,
+        role: true,
+        user: {
+          select: {
+            fullName: true,
+          },
+        },
+      },
+    });
+
+    return {
+      members: rows.map((row) => ({
+        id: row.id,
+        organizationId: row.organizationId,
+        userId: row.userId,
+        role: row.role,
+        fullName: row.user.fullName,
+      })),
+    };
+  }
+
   async getPublicOrganizationBySlug(rawSlug: string): Promise<PublicOrganizationResponse> {
     const slug = rawSlug.trim().toLowerCase();
     if (!ORGANIZATION_SLUG_REGEX.test(slug) || RESERVED_ORGANIZATION_SLUGS.has(slug)) {
@@ -603,6 +668,8 @@ export class OrganizationsService {
       websiteUrl: string | null;
       verificationStatus: OrganizationVerificationStatus;
       verifiedAt: Date | null;
+      verificationSubmittedAt: Date | null;
+      rejectionReason: string | null;
       ownerId: string;
       createdAt: Date;
       updatedAt: Date;
@@ -620,6 +687,9 @@ export class OrganizationsService {
       record.logoMedia.status === MediaProcessingStatus.READY
         ? (record.logoMedia.secureUrl ?? null)
         : null;
+    const canViewVerificationDetails =
+      membershipRole === OrganizationMemberRole.OWNER ||
+      membershipRole === OrganizationMemberRole.ADMIN;
 
     return {
       id: record.id,
@@ -632,6 +702,11 @@ export class OrganizationsService {
       websiteUrl: record.websiteUrl,
       verificationStatus: record.verificationStatus,
       verifiedAt: record.verifiedAt ? record.verifiedAt.toISOString() : null,
+      verificationSubmittedAt:
+        canViewVerificationDetails && record.verificationSubmittedAt
+          ? record.verificationSubmittedAt.toISOString()
+          : null,
+      rejectionReason: canViewVerificationDetails ? (record.rejectionReason ?? null) : null,
       ownerId: record.ownerId,
       membershipRole,
       createdAt: record.createdAt.toISOString(),
