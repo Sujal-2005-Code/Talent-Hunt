@@ -54,6 +54,23 @@ enum OrganizationType {
   @@map("organization_type")
 }
 
+enum OrganizationVerificationStatus {
+  UNVERIFIED
+  PENDING
+  VERIFIED
+  REJECTED
+
+  @@map("organization_verification_status")
+}
+
+enum OrganizationMemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+
+  @@map("organization_member_role")
+}
+
 enum ProfileVisibility {
   PRIVATE
   PUBLIC
@@ -390,11 +407,14 @@ model User {
   removedJudgeSubmissions     SubmissionJudgeAssignment[]     @relation("SubmissionJudgeAssignmentRemover")
   reviewedJudgeConflicts      JudgeConflictDeclaration[]      @relation("JudgeConflictReviewer")
   createdScoreRevisions       SubmissionScoreRevision[]       @relation("SubmissionScoreRevisionCreator")
-  judgingAuditLogs              JudgingAuditLog[]               @relation("JudgingAuditActor")
-  publishedCompetitionResults   CompetitionResult[]             @relation("CompetitionResultPublisher")
-  receivedCompetitionCerts      CompetitionCertificate[]        @relation("CompetitionCertificateRecipient")
-  issuedCompetitionCerts        CompetitionCertificate[]        @relation("CompetitionCertificateIssuer")
-  revokedCompetitionCerts       CompetitionCertificate[]        @relation("CompetitionCertificateRevoker")
+  judgingAuditLogs            JudgingAuditLog[]               @relation("JudgingAuditActor")
+  publishedCompetitionResults CompetitionResult[]             @relation("CompetitionResultPublisher")
+  receivedCompetitionCerts    CompetitionCertificate[]        @relation("CompetitionCertificateRecipient")
+  issuedCompetitionCerts      CompetitionCertificate[]        @relation("CompetitionCertificateIssuer")
+  revokedCompetitionCerts     CompetitionCertificate[]        @relation("CompetitionCertificateRevoker")
+  ownedOrganizations          Organization[]                  @relation("OrganizationOwner")
+  verifiedOrganizations       Organization[]                  @relation("OrganizationVerifier")
+  organizationMemberships     OrganizationMember[]            @relation("OrganizationMembership")
 
   @@index([status])
   @@index([createdAt])
@@ -693,6 +713,7 @@ model MediaAsset {
   competitionBanners                Competition[]
   competitionSubmissionMedia        CompetitionSubmissionMedia[]
   competitionSubmissionVersionMedia CompetitionSubmissionVersionMedia[]
+  organizationLogos                 Organization[]
 
   @@index([ownerId, status])
   @@index([ownerId, category, createdAt])
@@ -1550,4 +1571,47 @@ model CompetitionCertificate {
   @@index([recipientUserId, issuedAt])
   @@index([teamId])
   @@map("competition_certificates")
+}
+
+model Organization {
+  id                 String                         @id @default(cuid())
+  slug               String                         @unique @db.VarChar(80)
+  name               String                         @db.VarChar(120)
+  organizationType   OrganizationType               @map("organization_type")
+  description        String?                        @db.VarChar(1000)
+  logoMediaId        String?                        @map("logo_media_id")
+  websiteUrl         String?                        @map("website_url") @db.VarChar(300)
+  verificationStatus OrganizationVerificationStatus @default(UNVERIFIED) @map("verification_status")
+  verifiedAt         DateTime?                      @map("verified_at")
+  verifiedById       String?                        @map("verified_by_id")
+  ownerId            String                         @map("owner_id")
+  createdAt          DateTime                       @default(now()) @map("created_at")
+  updatedAt          DateTime                       @updatedAt @map("updated_at")
+
+  owner      User                 @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  verifiedBy User?                @relation("OrganizationVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  logoMedia  MediaAsset?          @relation(fields: [logoMediaId], references: [id], onDelete: SetNull)
+  members    OrganizationMember[]
+
+  @@index([ownerId])
+  @@index([verificationStatus])
+  @@index([logoMediaId])
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String                 @id @default(cuid())
+  organizationId String                 @map("organization_id")
+  userId         String                 @map("user_id")
+  role           OrganizationMemberRole
+  createdAt      DateTime               @default(now()) @map("created_at")
+  updatedAt      DateTime               @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation("OrganizationMembership", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@index([organizationId, role])
+  @@map("organization_members")
 }

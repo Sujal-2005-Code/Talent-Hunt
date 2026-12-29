@@ -11,6 +11,7 @@ import { FollowsModule } from './follows/follows.module';
 import { HealthModule } from './health/health.module';
 import { MediaModule } from './media/media.module';
 import { OnboardingModule } from './onboarding/onboarding.module';
+import { OrganizationsModule } from './organizations/organizations.module';
 import { PortfolioModule } from './portfolio/portfolio.module';
 import { PostsModule } from './posts/posts.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -41,6 +42,7 @@ import { RecognitionModule } from './recognition/recognition.module';
     CommentsModule,
     FollowsModule,
     CompetitionsModule,
+    OrganizationsModule,
   ],
 })
 export class AppModule {}
