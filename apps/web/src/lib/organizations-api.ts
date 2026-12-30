@@ -100,6 +100,18 @@ export interface SubmitOrganizationVerificationResult {
   organization: MyOrganization;
 }
 
+export interface PublicOrganization {
+  slug: string;
+  name: string;
+  organizationType: OrganizationType;
+  description: string | null;
+  websiteUrl: string | null;
+  logoUrl: string | null;
+  verificationStatus: OrganizationVerificationStatus;
+  verifiedAt: string | null;
+  isVerified: boolean;
+}
+
 interface ApiSuccessEnvelope<T> {
   success: true;
   data: T;
@@ -189,6 +201,14 @@ export async function submitOrganizationVerification(
       method: 'POST',
       body: payload,
     },
+  );
+  return response.data;
+}
+
+export async function getPublicOrganizationBySlug(slug: string): Promise<PublicOrganization> {
+  const response = await apiFetch<ApiSuccessEnvelope<PublicOrganization>>(
+    `/api/organizations/${encodeURIComponent(slug)}`,
+    { method: 'GET' },
   );
   return response.data;
 }
