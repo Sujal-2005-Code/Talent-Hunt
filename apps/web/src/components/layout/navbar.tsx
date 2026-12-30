@@ -98,6 +98,14 @@ export function Navbar() {
                   <Link href="/admin/competitions">Admin Competitions</Link>
                 </Button>
               ) : null}
+              {isAuthorized(user, {
+                roles: ['ADMIN', 'SUPER_ADMIN'],
+                permissions: ['admin:access', 'organization:verify'],
+              }) ? (
+                <Button variant="outline" size="sm" asChild>
+                  <Link href="/admin/organizations">Admin Organizations</Link>
+                </Button>
+              ) : null}
               {user.onboardingComplete === false ? (
                 <Button variant="outline" size="sm" asChild>
                   <Link href="/onboarding">Complete Setup</Link>
@@ -199,6 +207,16 @@ export function Navbar() {
                         <DialogClose asChild>
                           <Button variant="outline" className="w-full" asChild>
                             <Link href="/admin/competitions">Admin Competitions</Link>
+                          </Button>
+                        </DialogClose>
+                      ) : null}
+                      {isAuthorized(user, {
+                        roles: ['ADMIN', 'SUPER_ADMIN'],
+                        permissions: ['admin:access', 'organization:verify'],
+                      }) ? (
+                        <DialogClose asChild>
+                          <Button variant="outline" className="w-full" asChild>
+                            <Link href="/admin/organizations">Admin Organizations</Link>
                           </Button>
                         </DialogClose>
                       ) : null}
