@@ -6,15 +6,21 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  MediaProcessingStatus,
   OpportunityStatus,
   OpportunityType,
   OrganizationMemberRole,
+  OrganizationType,
   OrganizationVerificationStatus,
   Prisma,
 } from '@prisma/client';
 import type { SessionAuthenticatedUser } from '../auth/session.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateOpportunityDto } from './dto/create-opportunity.dto';
+import {
+  DEFAULT_PUBLIC_OPPORTUNITIES_LIMIT,
+  ListPublicOpportunitiesQueryDto,
+} from './dto/list-public-opportunities-query.dto';
 import { ListRecruiterOpportunitiesQueryDto } from './dto/list-recruiter-opportunities-query.dto';
 import { UpdateOpportunityDto } from './dto/update-opportunity.dto';
 
@@ -58,6 +64,83 @@ export interface RecruiterOpportunitiesListResponse {
     totalPages: number;
   };
 }
+
+export interface PublicOpportunityOrganization {
+  name: string;
+  slug: string;
+  organizationType: OrganizationType;
+  logoUrl: string | null;
+  verificationStatus: OrganizationVerificationStatus;
+  isVerified: boolean;
+}
+
+export interface PublicOpportunityItem {
+  id: string;
+  type: OpportunityType;
+  title: string;
+  description: string;
+  requirements: string | null;
+  category: {
+    slug: string;
+    name: string;
+  } | null;
+  location: string | null;
+  isRemote: boolean;
+  compensationText: string | null;
+  deadlineAt: string | null;
+  publishedAt: string | null;
+  createdAt: string;
+  organization: PublicOpportunityOrganization;
+}
+
+export interface PublicOpportunitiesListResponse {
+  opportunities: PublicOpportunityItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+const PUBLIC_OPPORTUNITY_SELECT = {
+  id: true,
+  type: true,
+  title: true,
+  description: true,
+  requirements: true,
+  location: true,
+  isRemote: true,
+  compensationText: true,
+  deadlineAt: true,
+  publishedAt: true,
+  createdAt: true,
+  category: {
+    select: {
+      slug: true,
+      name: true,
+    },
+  },
+  organization: {
+    select: {
+      name: true,
+      slug: true,
+      organizationType: true,
+      verificationStatus: true,
+      logoMedia: {
+        select: {
+          secureUrl: true,
+          status: true,
+          deletedAt: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.OpportunitySelect;
+
+type PublicOpportunityRecord = Prisma.OpportunityGetPayload<{
+  select: typeof PUBLIC_OPPORTUNITY_SELECT;
+}>;
 
 const OPPORTUNITY_INCLUDE = {
   organization: {
@@ -357,6 +440,125 @@ export class OpportunitiesService {
 
       return { opportunity: this.toRecruiterOpportunityResponse(updated) };
     });
+  }
+
+  async listPublicOpportunities(
+    query: ListPublicOpportunitiesQueryDto,
+    now: Date = new Date(),
+  ): Promise<PublicOpportunitiesListResponse> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? DEFAULT_PUBLIC_OPPORTUNITIES_LIMIT;
+
+    const where: Prisma.OpportunityWhereInput = {
+      status: OpportunityStatus.OPEN,
+      organization: {
+        verificationStatus: OrganizationVerificationStatus.VERIFIED,
+      },
+      ...(query.type ? { type: query.type } : {}),
+      ...(query.remote !== undefined ? { isRemote: query.remote } : {}),
+      ...(query.category ? { category: { slug: query.category, isActive: true } } : {}),
+      AND: [
+        {
+          OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
+        },
+        ...(query.q
+          ? [
+              {
+                OR: [
+                  { title: { contains: query.q, mode: 'insensitive' as const } },
+                  { description: { contains: query.q, mode: 'insensitive' as const } },
+                  { location: { contains: query.q, mode: 'insensitive' as const } },
+                  { organization: { name: { contains: query.q, mode: 'insensitive' as const } } },
+                ],
+              },
+            ]
+          : []),
+      ],
+    };
+
+    const [total, rows] = await Promise.all([
+      this.prisma.opportunity.count({ where }),
+      this.prisma.opportunity.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: PUBLIC_OPPORTUNITY_SELECT,
+      }),
+    ]);
+
+    return {
+      opportunities: rows.map((row) => this.toPublicOpportunityItem(row)),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async getPublicOpportunityById(
+    rawOpportunityId: string,
+    now: Date = new Date(),
+  ): Promise<{ opportunity: PublicOpportunityItem }> {
+    const opportunityId = this.validateId(rawOpportunityId, 'opportunity');
+
+    const record = await this.prisma.opportunity.findFirst({
+      where: {
+        id: opportunityId,
+        status: OpportunityStatus.OPEN,
+        organization: {
+          verificationStatus: OrganizationVerificationStatus.VERIFIED,
+        },
+        OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
+      },
+      select: PUBLIC_OPPORTUNITY_SELECT,
+    });
+
+    if (!record) {
+      throw new NotFoundException('Opportunity not found.');
+    }
+
+    return { opportunity: this.toPublicOpportunityItem(record) };
+  }
+
+  private toPublicOpportunityItem(record: PublicOpportunityRecord): PublicOpportunityItem {
+    const logoUrl =
+      record.organization.logoMedia &&
+      record.organization.logoMedia.deletedAt === null &&
+      record.organization.logoMedia.status === MediaProcessingStatus.READY
+        ? (record.organization.logoMedia.secureUrl ?? null)
+        : null;
+
+    return {
+      id: record.id,
+      type: record.type,
+      title: record.title,
+      description: record.description,
+      requirements: record.requirements,
+      category: record.category
+        ? {
+            slug: record.category.slug,
+            name: record.category.name,
+          }
+        : null,
+      location: record.location,
+      isRemote: record.isRemote,
+      compensationText: record.compensationText,
+      deadlineAt: record.deadlineAt ? record.deadlineAt.toISOString() : null,
+      publishedAt: record.publishedAt ? record.publishedAt.toISOString() : null,
+      createdAt: record.createdAt.toISOString(),
+      organization: {
+        name: record.organization.name,
+        slug: record.organization.slug,
+        organizationType: record.organization.organizationType,
+        logoUrl,
+        verificationStatus: record.organization.verificationStatus,
+        isVerified:
+          record.organization.verificationStatus === OrganizationVerificationStatus.VERIFIED,
+      },
+    };
   }
 
   private async lockOpportunityRow(tx: Prisma.TransactionClient, opportunityId: string) {
