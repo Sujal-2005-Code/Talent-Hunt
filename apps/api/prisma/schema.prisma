@@ -80,6 +80,24 @@ enum OrganizationVerificationAuditAction {
   @@map("organization_verification_audit_action")
 }
 
+enum OpportunityType {
+  JOB
+  INTERNSHIP
+  AUDITION
+  FREELANCE
+
+  @@map("opportunity_type")
+}
+
+enum OpportunityStatus {
+  DRAFT
+  OPEN
+  PAUSED
+  CLOSED
+
+  @@map("opportunity_status")
+}
+
 enum ProfileVisibility {
   PRIVATE
   PUBLIC
@@ -426,6 +444,7 @@ model User {
   submittedOrgVerifications   Organization[]                     @relation("OrganizationVerificationSubmitter")
   organizationMemberships     OrganizationMember[]               @relation("OrganizationMembership")
   orgVerificationAudits       OrganizationVerificationAuditLog[] @relation("OrganizationVerificationAuditActor")
+  createdOpportunities        Opportunity[]                      @relation("OpportunityCreator")
 
   @@index([status])
   @@index([createdAt])
@@ -573,6 +592,7 @@ model TalentCategory {
   portfolioItems   PortfolioItem[]
   posts            Post[]
   competitions     Competition[]
+  opportunities    Opportunity[]
 
   @@index([isActive, sortOrder])
   @@map("talent_categories")
@@ -1611,6 +1631,7 @@ model Organization {
   logoMedia               MediaAsset?                        @relation(fields: [logoMediaId], references: [id], onDelete: SetNull)
   members                 OrganizationMember[]
   verificationAudits      OrganizationVerificationAuditLog[]
+  opportunities           Opportunity[]
 
   @@index([ownerId])
   @@index([verificationStatus])
@@ -1653,4 +1674,35 @@ model OrganizationMember {
   @@index([userId])
   @@index([organizationId, role])
   @@map("organization_members")
+}
+
+model Opportunity {
+  id               String            @id @default(cuid())
+  organizationId   String            @map("organization_id")
+  createdById      String            @map("created_by_id")
+  type             OpportunityType
+  title            String            @db.VarChar(140)
+  description      String            @db.VarChar(5000)
+  requirements     String?           @db.VarChar(3000)
+  categoryId       String?           @map("category_id")
+  location         String?           @db.VarChar(160)
+  isRemote         Boolean           @default(false) @map("is_remote")
+  compensationText String?           @map("compensation_text") @db.VarChar(160)
+  deadlineAt       DateTime?         @map("deadline_at")
+  status           OpportunityStatus @default(DRAFT)
+  publishedAt      DateTime?         @map("published_at")
+  closedAt         DateTime?         @map("closed_at")
+  version          Int               @default(1)
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User            @relation("OpportunityCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  category     TalentCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status, createdAt])
+  @@index([status, type, categoryId, createdAt])
+  @@index([createdById])
+  @@index([deadlineAt])
+  @@map("opportunities")
 }
