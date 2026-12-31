@@ -20,10 +20,12 @@ import { CurrentUser, RequirePermissions, RequireRoles } from '../rbac/rbac.deco
 import { RbacGuard } from '../rbac/rbac.guard';
 import { CreateOpportunityDto } from './dto/create-opportunity.dto';
 import { ListRecruiterOpportunitiesQueryDto } from './dto/list-recruiter-opportunities-query.dto';
+import { ListRecruiterOpportunityApplicationsQueryDto } from './dto/list-recruiter-opportunity-applications-query.dto';
 import { UpdateOpportunityDto } from './dto/update-opportunity.dto';
 import {
   OpportunitiesService,
   type RecruiterOpportunitiesListResponse,
+  type RecruiterOpportunityApplicationsListResponse,
   type RecruiterOpportunityResponse,
 } from './opportunities.service';
 
@@ -53,6 +55,21 @@ export class OpportunitiesRecruiterController {
     @Query() query: ListRecruiterOpportunitiesQueryDto,
   ): Promise<ApiSuccessResponse<RecruiterOpportunitiesListResponse>> {
     const data = await this.opportunitiesService.listOrganizationOpportunities(user, query);
+    return createSuccessResponse(data);
+  }
+
+  @Get(':id/applications')
+  @Header('Cache-Control', 'no-store, max-age=0, must-revalidate')
+  async listOpportunityApplications(
+    @CurrentUser() user: SessionAuthenticatedUser,
+    @Param('id') id: string,
+    @Query() query: ListRecruiterOpportunityApplicationsQueryDto,
+  ): Promise<ApiSuccessResponse<RecruiterOpportunityApplicationsListResponse>> {
+    const data = await this.opportunitiesService.listRecruiterOpportunityApplications(
+      user,
+      id,
+      query,
+    );
     return createSuccessResponse(data);
   }
 

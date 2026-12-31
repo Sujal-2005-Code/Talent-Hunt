@@ -15,6 +15,8 @@ import {
   OrganizationType,
   OrganizationVerificationStatus,
   Prisma,
+  ProfileVisibility,
+  TalentExperienceLevel,
 } from '@prisma/client';
 import type { SessionAuthenticatedUser } from '../auth/session.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -29,6 +31,11 @@ import {
   ListPublicOpportunitiesQueryDto,
 } from './dto/list-public-opportunities-query.dto';
 import { ListRecruiterOpportunitiesQueryDto } from './dto/list-recruiter-opportunities-query.dto';
+import {
+  DEFAULT_RECRUITER_APPLICATIONS_LIMIT,
+  ListRecruiterOpportunityApplicationsQueryDto,
+} from './dto/list-recruiter-opportunity-applications-query.dto';
+import { UpdateOpportunityApplicationStatusDto } from './dto/update-opportunity-application-status.dto';
 import { UpdateOpportunityDto } from './dto/update-opportunity.dto';
 
 const ID_FORMAT_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
@@ -225,6 +232,176 @@ const CREATOR_APPLICATION_SELECT = {
 
 type CreatorApplicationRecord = Prisma.OpportunityApplicationGetPayload<{
   select: typeof CREATOR_APPLICATION_SELECT;
+}>;
+
+export interface RecruiterApplicationApplicantSummary {
+  id: string;
+  displayName: string;
+  publicUsername: string | null;
+  avatarUrl: string | null;
+  primaryCategory: {
+    slug: string;
+    name: string;
+  } | null;
+  experienceLevel: TalentExperienceLevel | null;
+}
+
+export interface RecruiterApplicationAuditItem {
+  id: string;
+  actorUserId: string;
+  actorName: string;
+  previousStatus: OpportunityApplicationStatus;
+  newStatus: OpportunityApplicationStatus;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface RecruiterApplicationListItem {
+  id: string;
+  opportunityId: string;
+  status: OpportunityApplicationStatus;
+  version: number;
+  coverNote: string;
+  portfolioItems: CreatorApplicationPortfolioItem[];
+  reviewedAt: string | null;
+  reviewedByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+  applicant: RecruiterApplicationApplicantSummary;
+}
+
+export interface RecruiterApplicationDetailItem extends RecruiterApplicationListItem {
+  opportunity: {
+    id: string;
+    title: string;
+    type: OpportunityType;
+    status: OpportunityStatus;
+    organizationId: string;
+    organizationName: string;
+    organizationSlug: string;
+  };
+  auditLogs: RecruiterApplicationAuditItem[];
+}
+
+export interface RecruiterOpportunityApplicationsListResponse {
+  opportunity: {
+    id: string;
+    title: string;
+    type: OpportunityType;
+    status: OpportunityStatus;
+    organizationId: string;
+    organizationName: string;
+    organizationSlug: string;
+  };
+  applications: RecruiterApplicationListItem[];
+  statusCounts: Record<OpportunityApplicationStatus, number>;
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+const ALLOWED_APPLICATION_STATUS_TRANSITIONS: Record<
+  OpportunityApplicationStatus,
+  readonly OpportunityApplicationStatus[]
+> = {
+  [OpportunityApplicationStatus.SUBMITTED]: [
+    OpportunityApplicationStatus.REVIEWING,
+    OpportunityApplicationStatus.SHORTLISTED,
+    OpportunityApplicationStatus.REJECTED,
+  ],
+  [OpportunityApplicationStatus.REVIEWING]: [
+    OpportunityApplicationStatus.SHORTLISTED,
+    OpportunityApplicationStatus.ACCEPTED,
+    OpportunityApplicationStatus.REJECTED,
+  ],
+  [OpportunityApplicationStatus.SHORTLISTED]: [
+    OpportunityApplicationStatus.ACCEPTED,
+    OpportunityApplicationStatus.REJECTED,
+  ],
+  [OpportunityApplicationStatus.ACCEPTED]: [],
+  [OpportunityApplicationStatus.REJECTED]: [],
+};
+
+const RECRUITER_APPLICATION_SELECT = {
+  id: true,
+  opportunityId: true,
+  applicantId: true,
+  status: true,
+  version: true,
+  coverNote: true,
+  portfolioItemIdsJson: true,
+  reviewedAt: true,
+  createdAt: true,
+  updatedAt: true,
+  reviewedBy: {
+    select: {
+      fullName: true,
+    },
+  },
+  applicant: {
+    select: {
+      id: true,
+      fullName: true,
+      userProfile: {
+        select: {
+          displayName: true,
+          username: true,
+          avatarUrl: true,
+          visibility: true,
+        },
+      },
+      talentProfile: {
+        select: {
+          experienceLevel: true,
+          primaryCategory: {
+            select: {
+              slug: true,
+              name: true,
+            },
+          },
+        },
+      },
+    },
+  },
+  opportunity: {
+    select: {
+      id: true,
+      title: true,
+      type: true,
+      status: true,
+      organizationId: true,
+      organization: {
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+        },
+      },
+    },
+  },
+  auditLogs: {
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      actorUserId: true,
+      previousStatus: true,
+      newStatus: true,
+      note: true,
+      createdAt: true,
+      actor: {
+        select: {
+          fullName: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.OpportunityApplicationSelect;
+
+type RecruiterApplicationRecord = Prisma.OpportunityApplicationGetPayload<{
+  select: typeof RECRUITER_APPLICATION_SELECT;
 }>;
 
 const OPPORTUNITY_INCLUDE = {
@@ -752,6 +929,304 @@ export class OpportunitiesService {
         total,
         totalPages: total === 0 ? 0 : Math.ceil(total / limit),
       },
+    };
+  }
+
+  async listRecruiterOpportunityApplications(
+    authUser: SessionAuthenticatedUser,
+    rawOpportunityId: string,
+    query: ListRecruiterOpportunityApplicationsQueryDto,
+  ): Promise<RecruiterOpportunityApplicationsListResponse> {
+    const opportunityId = this.validateId(rawOpportunityId, 'opportunity');
+    const opportunity = await this.prisma.opportunity.findUnique({
+      where: { id: opportunityId },
+      select: {
+        id: true,
+        title: true,
+        type: true,
+        status: true,
+        organizationId: true,
+        organization: {
+          select: {
+            name: true,
+            slug: true,
+          },
+        },
+      },
+    });
+    if (!opportunity) {
+      throw new NotFoundException('Opportunity not found.');
+    }
+
+    await this.assertOrganizationReadAccess(this.prisma, authUser.id, opportunity.organizationId);
+
+    const page = query.page ?? 1;
+    const limit = query.limit ?? DEFAULT_RECRUITER_APPLICATIONS_LIMIT;
+    const where: Prisma.OpportunityApplicationWhereInput = {
+      opportunityId,
+      ...(query.status ? { status: query.status } : {}),
+    };
+
+    const [groupedCounts, total, rows] = await Promise.all([
+      this.prisma.opportunityApplication.groupBy({
+        by: ['status'],
+        where: { opportunityId },
+        _count: { _all: true },
+      }),
+      this.prisma.opportunityApplication.count({ where }),
+      this.prisma.opportunityApplication.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: RECRUITER_APPLICATION_SELECT,
+      }),
+    ]);
+
+    const statusCounts: Record<OpportunityApplicationStatus, number> = {
+      [OpportunityApplicationStatus.SUBMITTED]: 0,
+      [OpportunityApplicationStatus.REVIEWING]: 0,
+      [OpportunityApplicationStatus.SHORTLISTED]: 0,
+      [OpportunityApplicationStatus.ACCEPTED]: 0,
+      [OpportunityApplicationStatus.REJECTED]: 0,
+    };
+    for (const group of groupedCounts) {
+      statusCounts[group.status] = group._count._all;
+    }
+
+    const portfolioMaps = await Promise.all(
+      rows.map(async (row) => {
+        const ids = this.extractPortfolioIds(row.portfolioItemIdsJson);
+        const map = await this.resolveOwnedPortfolioItemsMap(this.prisma, row.applicantId, ids);
+        return [row.id, map] as const;
+      }),
+    );
+    const portfolioByAppId = new Map(portfolioMaps);
+
+    return {
+      opportunity: {
+        id: opportunity.id,
+        title: opportunity.title,
+        type: opportunity.type,
+        status: opportunity.status,
+        organizationId: opportunity.organizationId,
+        organizationName: opportunity.organization.name,
+        organizationSlug: opportunity.organization.slug,
+      },
+      applications: rows.map((row) =>
+        this.toRecruiterApplicationListItem(row, portfolioByAppId.get(row.id) ?? new Map()),
+      ),
+      statusCounts,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async getRecruiterApplicationById(
+    authUser: SessionAuthenticatedUser,
+    rawApplicationId: string,
+  ): Promise<{ application: RecruiterApplicationDetailItem }> {
+    const applicationId = this.validateId(rawApplicationId, 'application');
+    const record = await this.prisma.opportunityApplication.findUnique({
+      where: { id: applicationId },
+      select: RECRUITER_APPLICATION_SELECT,
+    });
+    if (!record) {
+      throw new NotFoundException('Application not found.');
+    }
+
+    await this.assertOrganizationReadAccess(
+      this.prisma,
+      authUser.id,
+      record.opportunity.organizationId,
+    );
+
+    const portfolioIds = this.extractPortfolioIds(record.portfolioItemIdsJson);
+    const portfolioMap = await this.resolveOwnedPortfolioItemsMap(
+      this.prisma,
+      record.applicantId,
+      portfolioIds,
+    );
+
+    return {
+      application: this.toRecruiterApplicationDetailItem(record, portfolioMap),
+    };
+  }
+
+  async updateRecruiterApplicationStatus(
+    authUser: SessionAuthenticatedUser,
+    rawApplicationId: string,
+    dto: UpdateOpportunityApplicationStatusDto,
+  ): Promise<{ application: RecruiterApplicationDetailItem }> {
+    const applicationId = this.validateId(rawApplicationId, 'application');
+
+    return this.prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          opportunityId: string;
+          applicantId: string;
+          status: OpportunityApplicationStatus;
+          version: number;
+        }>
+      >`
+        SELECT
+          id,
+          opportunity_id AS "opportunityId",
+          applicant_id AS "applicantId",
+          status,
+          version
+        FROM opportunity_applications
+        WHERE id = ${applicationId}
+        FOR UPDATE
+      `;
+
+      const existing = lockedRows[0];
+      if (!existing) {
+        throw new NotFoundException('Application not found.');
+      }
+
+      const opportunity = await tx.opportunity.findUnique({
+        where: { id: existing.opportunityId },
+        select: { id: true, organizationId: true },
+      });
+      if (!opportunity) {
+        throw new NotFoundException('Opportunity not found.');
+      }
+
+      await this.assertOrganizationWriteAccess(tx, authUser.id, opportunity.organizationId);
+
+      if (dto.expectedVersion !== existing.version) {
+        throw new ConflictException(
+          'Application has been modified by another reviewer. Refresh and try again.',
+        );
+      }
+
+      if (dto.status === existing.status) {
+        throw new ConflictException(`Application is already in ${existing.status} status.`);
+      }
+
+      const allowedNext = ALLOWED_APPLICATION_STATUS_TRANSITIONS[existing.status] ?? [];
+      if (!allowedNext.includes(dto.status)) {
+        throw new ConflictException(
+          `Cannot transition application from ${existing.status} to ${dto.status}.`,
+        );
+      }
+
+      const now = new Date();
+      const updated = await tx.opportunityApplication.update({
+        where: { id: applicationId },
+        data: {
+          status: dto.status,
+          reviewedById: authUser.id,
+          reviewedAt: now,
+          version: { increment: 1 },
+        },
+        select: RECRUITER_APPLICATION_SELECT,
+      });
+
+      await tx.opportunityApplicationAuditLog.create({
+        data: {
+          applicationId,
+          actorUserId: authUser.id,
+          previousStatus: existing.status,
+          newStatus: dto.status,
+          note: dto.note ?? null,
+          createdAt: now,
+        },
+      });
+
+      const refreshed = await tx.opportunityApplication.findUnique({
+        where: { id: updated.id },
+        select: RECRUITER_APPLICATION_SELECT,
+      });
+      if (!refreshed) {
+        throw new NotFoundException('Application not found.');
+      }
+
+      const portfolioIds = this.extractPortfolioIds(refreshed.portfolioItemIdsJson);
+      const portfolioMap = await this.resolveOwnedPortfolioItemsMap(
+        tx,
+        refreshed.applicantId,
+        portfolioIds,
+      );
+
+      return {
+        application: this.toRecruiterApplicationDetailItem(refreshed, portfolioMap),
+      };
+    });
+  }
+
+  private toRecruiterApplicationListItem(
+    record: RecruiterApplicationRecord,
+    portfolioMap: Map<string, CreatorApplicationPortfolioItem>,
+  ): RecruiterApplicationListItem {
+    const portfolioIds = this.extractPortfolioIds(record.portfolioItemIdsJson);
+    const portfolioItems = portfolioIds
+      .map((id) => portfolioMap.get(id))
+      .filter((item): item is CreatorApplicationPortfolioItem => Boolean(item));
+
+    const userProfile = record.applicant.userProfile;
+    const talentProfile = record.applicant.talentProfile;
+
+    return {
+      id: record.id,
+      opportunityId: record.opportunityId,
+      status: record.status,
+      version: record.version,
+      coverNote: record.coverNote,
+      portfolioItems,
+      reviewedAt: record.reviewedAt ? record.reviewedAt.toISOString() : null,
+      reviewedByName: record.reviewedBy?.fullName ?? null,
+      createdAt: record.createdAt.toISOString(),
+      updatedAt: record.updatedAt.toISOString(),
+      applicant: {
+        id: record.applicant.id,
+        displayName: userProfile?.displayName || record.applicant.fullName,
+        publicUsername:
+          userProfile?.visibility === ProfileVisibility.PUBLIC && userProfile.username
+            ? userProfile.username
+            : null,
+        avatarUrl: userProfile?.avatarUrl ?? null,
+        primaryCategory: talentProfile?.primaryCategory
+          ? {
+              slug: talentProfile.primaryCategory.slug,
+              name: talentProfile.primaryCategory.name,
+            }
+          : null,
+        experienceLevel: talentProfile?.experienceLevel ?? null,
+      },
+    };
+  }
+
+  private toRecruiterApplicationDetailItem(
+    record: RecruiterApplicationRecord,
+    portfolioMap: Map<string, CreatorApplicationPortfolioItem>,
+  ): RecruiterApplicationDetailItem {
+    return {
+      ...this.toRecruiterApplicationListItem(record, portfolioMap),
+      opportunity: {
+        id: record.opportunity.id,
+        title: record.opportunity.title,
+        type: record.opportunity.type,
+        status: record.opportunity.status,
+        organizationId: record.opportunity.organizationId,
+        organizationName: record.opportunity.organization.name,
+        organizationSlug: record.opportunity.organization.slug,
+      },
+      auditLogs: record.auditLogs.map((entry) => ({
+        id: entry.id,
+        actorUserId: entry.actorUserId,
+        actorName: entry.actor.fullName,
+        previousStatus: entry.previousStatus,
+        newStatus: entry.newStatus,
+        note: entry.note,
+        createdAt: entry.createdAt.toISOString(),
+      })),
     };
   }
 

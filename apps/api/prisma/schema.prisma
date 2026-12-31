@@ -456,6 +456,8 @@ model User {
   orgVerificationAudits       OrganizationVerificationAuditLog[] @relation("OrganizationVerificationAuditActor")
   createdOpportunities        Opportunity[]                      @relation("OpportunityCreator")
   opportunityApplications     OpportunityApplication[]
+  reviewedOpportunityApps     OpportunityApplication[]           @relation("OpportunityApplicationReviewer")
+  opportunityAppAuditLogs     OpportunityApplicationAuditLog[]   @relation("OpportunityApplicationAuditActor")
 
   @@index([status])
   @@index([createdAt])
@@ -1726,14 +1728,37 @@ model OpportunityApplication {
   coverNote            String                       @map("cover_note") @db.VarChar(3000)
   portfolioItemIdsJson Json                         @map("portfolio_item_ids_json")
   status               OpportunityApplicationStatus @default(SUBMITTED)
+  reviewedById         String?                      @map("reviewed_by_id")
+  reviewedAt           DateTime?                    @map("reviewed_at")
+  version              Int                          @default(1)
   createdAt            DateTime                     @default(now()) @map("created_at")
   updatedAt            DateTime                     @updatedAt @map("updated_at")
 
-  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
-  applicant   User        @relation(fields: [applicantId], references: [id], onDelete: Restrict)
+  opportunity Opportunity                      @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  applicant   User                             @relation(fields: [applicantId], references: [id], onDelete: Restrict)
+  reviewedBy  User?                            @relation("OpportunityApplicationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  auditLogs   OpportunityApplicationAuditLog[]
 
   @@unique([opportunityId, applicantId])
   @@index([applicantId, createdAt])
   @@index([opportunityId, status, createdAt])
+  @@index([reviewedById])
   @@map("opportunity_applications")
+}
+
+model OpportunityApplicationAuditLog {
+  id             String                       @id @default(cuid())
+  applicationId  String                       @map("application_id")
+  actorUserId    String                       @map("actor_user_id")
+  previousStatus OpportunityApplicationStatus @map("previous_status")
+  newStatus      OpportunityApplicationStatus @map("new_status")
+  note           String?                      @db.VarChar(500)
+  createdAt      DateTime                     @default(now()) @map("created_at")
+
+  application OpportunityApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  actor       User                   @relation("OpportunityApplicationAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([applicationId, createdAt])
+  @@index([actorUserId])
+  @@map("opportunity_application_audit_logs")
 }
