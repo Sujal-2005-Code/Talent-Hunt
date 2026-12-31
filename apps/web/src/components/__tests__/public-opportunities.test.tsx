@@ -358,13 +358,8 @@ describe('Public Opportunities Browse & Detail UI', () => {
     const orgLink = screen.getByRole('link', { name: 'View Organization Profile' });
     expect(orgLink).toHaveAttribute('href', '/org/acoustic-labs');
 
-    const applyButton = screen.getByRole('button', { name: 'Apply (Coming Soon)' });
-    expect(applyButton).toBeDisabled();
-    expect(
-      screen.getByText(
-        'Application submission is not available yet and will be implemented in Task 7.4.',
-      ),
-    ).toBeInTheDocument();
+    const signInLink = screen.getByRole('link', { name: 'Sign In to Apply' });
+    expect(signInLink).toHaveAttribute('href', '/login');
   });
 
   it('handles detail 404, invalid IDs without fetching, and retryable errors', async () => {

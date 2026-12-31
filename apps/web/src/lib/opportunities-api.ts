@@ -295,3 +295,95 @@ export async function getPublicOpportunity(
   );
   return response.data;
 }
+
+export type OpportunityApplicationStatus =
+  'SUBMITTED' | 'REVIEWING' | 'SHORTLISTED' | 'ACCEPTED' | 'REJECTED';
+
+export interface CreatorApplicationPortfolioItem {
+  id: string;
+  title: string;
+  resourceType: 'IMAGE' | 'VIDEO';
+  mediaUrl: string;
+  thumbnailUrl: string | null;
+}
+
+export interface CreatorOpportunityApplicationItem {
+  id: string;
+  opportunityId: string;
+  status: OpportunityApplicationStatus;
+  coverNote: string;
+  portfolioItems: CreatorApplicationPortfolioItem[];
+  createdAt: string;
+  updatedAt: string;
+  opportunity: {
+    id: string;
+    type: OpportunityType;
+    title: string;
+    status: OpportunityStatus;
+    location: string | null;
+    isRemote: boolean;
+    deadlineAt: string | null;
+    organization: PublicOpportunityOrganization;
+  };
+}
+
+export interface CreatorApplicationsListResponse {
+  applications: CreatorOpportunityApplicationItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface CreateOpportunityApplicationPayload {
+  coverNote: string;
+  portfolioItemIds?: string[];
+}
+
+export async function applyToOpportunity(
+  opportunityId: string,
+  payload: CreateOpportunityApplicationPayload,
+): Promise<{ application: CreatorOpportunityApplicationItem }> {
+  const response = await apiFetch<
+    ApiSuccessEnvelope<{ application: CreatorOpportunityApplicationItem }>
+  >(`/api/opportunities/${encodeURIComponent(opportunityId)}/apply`, {
+    method: 'POST',
+    body: payload,
+  });
+  return response.data;
+}
+
+export async function getMyOpportunityApplication(
+  opportunityId: string,
+  signal?: AbortSignal,
+): Promise<{ application: CreatorOpportunityApplicationItem | null }> {
+  const response = await apiFetch<
+    ApiSuccessEnvelope<{ application: CreatorOpportunityApplicationItem | null }>
+  >(`/api/opportunities/${encodeURIComponent(opportunityId)}/my-application`, {
+    method: 'GET',
+    signal,
+  });
+  return response.data;
+}
+
+export async function listMyApplications(
+  params?: { page?: number; limit?: number },
+  signal?: AbortSignal,
+): Promise<CreatorApplicationsListResponse> {
+  const search = new URLSearchParams();
+  if (params?.page !== undefined) {
+    search.set('page', String(params.page));
+  }
+  if (params?.limit !== undefined) {
+    search.set('limit', String(params.limit));
+  }
+  const qs = search.toString();
+  const path = qs ? `/api/applications/me?${qs}` : '/api/applications/me';
+  const response = await apiFetch<ApiSuccessEnvelope<CreatorApplicationsListResponse>>(path, {
+    method: 'GET',
+    signal,
+  });
+  return response.data;
+}

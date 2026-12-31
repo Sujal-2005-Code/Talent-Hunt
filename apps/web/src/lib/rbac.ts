@@ -22,6 +22,7 @@ export const PERMISSION_KEYS = [
   'recruiter:manage_org',
   'organization:verify',
   'opportunity:manage_self',
+  'opportunity:apply',
   'competition:view_assigned',
   'competition:score_assigned',
   'moderation:review_reports',

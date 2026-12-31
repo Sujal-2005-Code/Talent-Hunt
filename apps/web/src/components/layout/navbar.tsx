@@ -129,6 +129,14 @@ export function Navbar() {
                   <Button variant="outline" size="sm" asChild>
                     <Link href="/settings/posts">Posts</Link>
                   </Button>
+                  {isAuthorized(user, {
+                    roles: ['TALENT'],
+                    permissions: ['opportunity:apply'],
+                  }) ? (
+                    <Button variant="outline" size="sm" asChild>
+                      <Link href="/applications">Applications</Link>
+                    </Button>
+                  ) : null}
                 </>
               ) : null}
               <Button
@@ -261,6 +269,16 @@ export function Navbar() {
                               <Link href="/settings/posts">Posts</Link>
                             </Button>
                           </DialogClose>
+                          {isAuthorized(user, {
+                            roles: ['TALENT'],
+                            permissions: ['opportunity:apply'],
+                          }) ? (
+                            <DialogClose asChild>
+                              <Button variant="outline" className="w-full" asChild>
+                                <Link href="/applications">Applications</Link>
+                              </Button>
+                            </DialogClose>
+                          ) : null}
                         </>
                       ) : null}
                     </div>

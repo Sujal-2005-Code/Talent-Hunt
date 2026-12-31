@@ -11,32 +11,63 @@ import {
   Clock,
   MapPin,
 } from 'lucide-react';
+import { useAuth } from '@/components/auth/auth-provider';
 import { TalentMedia } from '@/components/media/talent-media';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { LoadingIndicator } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import { ApiError, getErrorMessage } from '@/lib/errors';
 import {
+  applyToOpportunity,
+  type CreatorOpportunityApplicationItem,
   formatOpportunityType,
+  getMyOpportunityApplication,
   getPublicOpportunity,
   OPPORTUNITY_ID_REGEX,
   type PublicOpportunityItem,
 } from '@/lib/opportunities-api';
 import { formatOrganizationType } from '@/lib/organizations-api';
+import { fetchMyPortfolio, type OwnedPortfolioItem } from '@/lib/portfolio';
+import { isAuthorized } from '@/lib/rbac';
 
 export interface PublicOpportunityDetailViewProps {
   opportunityId: string;
 }
+
+const MAX_COVER_NOTE_LENGTH = 3000;
+const MAX_PORTFOLIO_SELECTIONS = 6;
 
 type DetailState =
   | { status: 'loading' }
   | { status: 'not_found' }
   | { status: 'error'; message: string }
   | { status: 'ready'; opportunity: PublicOpportunityItem };
+
+type ApplicationLookupState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; application: CreatorOpportunityApplicationItem | null };
+
+type PortfolioLoadState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; items: OwnedPortfolioItem[] };
 
 function formatUtcDate(iso: string | null): string | null {
   if (!iso) {
@@ -162,6 +193,161 @@ export function PublicOpportunityDetailView({ opportunityId }: PublicOpportunity
 }
 
 function OpportunityDetailContent({ opportunity }: { opportunity: PublicOpportunityItem }) {
+  const { user, status: authStatus } = useAuth();
+  const authLoading = authStatus === 'loading';
+  const isAuthenticated = authStatus === 'authenticated';
+  const canApply =
+    isAuthenticated &&
+    isAuthorized(user, {
+      roles: ['TALENT'],
+      permissions: ['opportunity:apply'],
+    });
+
+  const [appState, setAppState] = React.useState<ApplicationLookupState>({ status: 'idle' });
+  const [appReloadToken, setAppReloadToken] = React.useState(0);
+  const [submitSuccess, setSubmitSuccess] = React.useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = React.useState(false);
+  const [coverNote, setCoverNote] = React.useState('');
+  const [selectedPortfolioIds, setSelectedPortfolioIds] = React.useState<string[]>([]);
+  const [portfolioState, setPortfolioState] = React.useState<PortfolioLoadState>({
+    status: 'idle',
+  });
+  const [portfolioRetryToken, setPortfolioRetryToken] = React.useState(0);
+  const [formError, setFormError] = React.useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
+
+  const appRequestIdRef = React.useRef(0);
+
+  React.useEffect(() => {
+    if (!canApply) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const requestId = ++appRequestIdRef.current;
+
+    getMyOpportunityApplication(opportunity.id, controller.signal)
+      .then(({ application }) => {
+        if (controller.signal.aborted || requestId !== appRequestIdRef.current) {
+          return;
+        }
+        setAppState({ status: 'ready', application });
+      })
+      .catch((error: unknown) => {
+        if (
+          controller.signal.aborted ||
+          isAbortError(error) ||
+          requestId !== appRequestIdRef.current
+        ) {
+          return;
+        }
+        setAppState({ status: 'error', message: getErrorMessage(error) });
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [canApply, opportunity.id, appReloadToken]);
+
+  React.useEffect(() => {
+    if (!modalOpen || !canApply) {
+      return;
+    }
+
+    let cancelled = false;
+
+    fetchMyPortfolio()
+      .then((items) => {
+        if (!cancelled) {
+          setPortfolioState({ status: 'ready', items });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setPortfolioState({ status: 'error', message: getErrorMessage(error) });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [modalOpen, canApply, portfolioRetryToken]);
+
+  const handleOpenModal = () => {
+    setFormError(null);
+    setPortfolioState({ status: 'loading' });
+    setModalOpen(true);
+  };
+
+  const togglePortfolioItem = (itemId: string) => {
+    setSelectedPortfolioIds((prev) => {
+      if (prev.includes(itemId)) {
+        return prev.filter((id) => id !== itemId);
+      }
+      if (prev.length >= MAX_PORTFOLIO_SELECTIONS) {
+        return prev;
+      }
+      return [...prev, itemId];
+    });
+  };
+
+  const handleSubmitApplication = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting) {
+      return;
+    }
+
+    const trimmedNote = coverNote.trim();
+    if (!trimmedNote) {
+      setFormError('Cover note is required.');
+      return;
+    }
+    if (trimmedNote.length > MAX_COVER_NOTE_LENGTH) {
+      setFormError(`Cover note cannot exceed ${MAX_COVER_NOTE_LENGTH} characters.`);
+      return;
+    }
+    if (selectedPortfolioIds.length > MAX_PORTFOLIO_SELECTIONS) {
+      setFormError(`You can attach at most ${MAX_PORTFOLIO_SELECTIONS} portfolio items.`);
+      return;
+    }
+
+    setFormError(null);
+    setIsSubmitting(true);
+
+    try {
+      await applyToOpportunity(opportunity.id, {
+        coverNote: trimmedNote,
+        portfolioItemIds: selectedPortfolioIds,
+      });
+
+      const refreshed = await getMyOpportunityApplication(opportunity.id);
+      setAppState({ status: 'ready', application: refreshed.application });
+      setModalOpen(false);
+      setCoverNote('');
+      setSelectedPortfolioIds([]);
+      setSubmitSuccess('Your application has been submitted.');
+    } catch (error: unknown) {
+      if (error instanceof ApiError && error.statusCode === 409) {
+        try {
+          const refreshed = await getMyOpportunityApplication(opportunity.id);
+          if (refreshed.application) {
+            setAppState({ status: 'ready', application: refreshed.application });
+            setModalOpen(false);
+            setFormError(null);
+            setSubmitSuccess('You have already applied to this opportunity.');
+            return;
+          }
+        } catch {
+          // Fall through to showing the 409 conflict message.
+        }
+      }
+      setFormError(getErrorMessage(error));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const publishedLabel = formatUtcDate(opportunity.publishedAt ?? opportunity.createdAt);
   const deadlineLabel = formatUtcDate(opportunity.deadlineAt);
   const locationLabel = opportunity.location
@@ -171,6 +357,8 @@ function OpportunityDetailContent({ opportunity }: { opportunity: PublicOpportun
     : opportunity.isRemote
       ? 'Remote'
       : 'On-site';
+
+  const trimmedNoteLength = coverNote.trim().length;
 
   return (
     <div className="space-y-6">
@@ -267,17 +455,105 @@ function OpportunityDetailContent({ opportunity }: { opportunity: PublicOpportun
             aria-label="Apply for this opportunity"
             className="space-y-3 rounded-md border border-border bg-muted/20 p-4"
           >
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            {submitSuccess ? (
+              <div
+                role="status"
+                className="rounded-md border border-border bg-background px-3 py-2 text-xs font-medium text-foreground"
+              >
+                {submitSuccess}
+              </div>
+            ) : null}
+
+            {authLoading ? (
+              <LoadingIndicator showLabel label="Checking account status..." />
+            ) : !isAuthenticated ? (
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-semibold text-foreground">Apply for this role</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Sign in with a Talent account to submit your cover note and portfolio items.
+                  </p>
+                </div>
+                <Button asChild className="shrink-0">
+                  <Link href="/login">Sign In to Apply</Link>
+                </Button>
+              </div>
+            ) : !canApply ? (
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-foreground">Apply for this role</h2>
                 <p className="text-xs text-muted-foreground">
-                  Application submission is not available yet and will be implemented in Task 7.4.
+                  Only Talent accounts with application access can apply for opportunities.
                 </p>
               </div>
-              <Button type="button" disabled aria-disabled="true" className="shrink-0">
-                Apply (Coming Soon)
-              </Button>
-            </div>
+            ) : appState.status === 'loading' || appState.status === 'idle' ? (
+              <LoadingIndicator showLabel label="Checking application status..." />
+            ) : appState.status === 'error' ? (
+              <ErrorState
+                title="Unable to check application status"
+                message={appState.message}
+                onRetry={() => {
+                  setAppState({ status: 'loading' });
+                  setAppReloadToken((prev) => prev + 1);
+                }}
+              />
+            ) : appState.application ? (
+              <div className="space-y-3">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-semibold text-foreground">Application Status</h2>
+                      <Badge variant="default">{appState.application.status}</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Submitted on {formatUtcDate(appState.application.createdAt)}
+                    </p>
+                  </div>
+                  <Button variant="outline" size="sm" asChild className="shrink-0">
+                    <Link href="/applications">View My Applications</Link>
+                  </Button>
+                </div>
+                <p className="line-clamp-3 text-xs leading-relaxed text-muted-foreground">
+                  {appState.application.coverNote}
+                </p>
+                {appState.application.portfolioItems.length > 0 ? (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {appState.application.portfolioItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center gap-2 rounded border border-border bg-background p-1.5 pr-2.5"
+                      >
+                        {item.thumbnailUrl || item.mediaUrl ? (
+                          <span className="h-8 w-8 shrink-0 overflow-hidden rounded border border-border">
+                            <TalentMedia
+                              type={item.resourceType === 'VIDEO' ? 'video' : 'image'}
+                              src={item.thumbnailUrl ?? item.mediaUrl}
+                              alt={item.title}
+                              aspectRatio="1:1"
+                              objectFit="cover"
+                              className="h-full w-full border-0"
+                            />
+                          </span>
+                        ) : null}
+                        <span className="text-xs font-medium text-foreground">{item.title}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-semibold text-foreground">Apply for this role</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Submit a cover note and attach up to {MAX_PORTFOLIO_SELECTIONS} portfolio
+                    highlights.
+                  </p>
+                </div>
+                <Button type="button" onClick={handleOpenModal} className="shrink-0">
+                  Apply Now
+                </Button>
+              </div>
+            )}
           </section>
         </CardContent>
       </Card>
@@ -327,6 +603,159 @@ function OpportunityDetailContent({ opportunity }: { opportunity: PublicOpportun
           </Button>
         </CardHeader>
       </Card>
+
+      <Dialog
+        open={modalOpen}
+        onOpenChange={(open) => {
+          if (!isSubmitting) {
+            setModalOpen(open);
+          }
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Apply to {opportunity.title}</DialogTitle>
+            <DialogDescription>
+              {opportunity.organization.name} · Include a cover note and optionally select up to{' '}
+              {MAX_PORTFOLIO_SELECTIONS} portfolio items.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSubmitApplication} className="space-y-5">
+            {formError ? (
+              <div
+                role="alert"
+                className="rounded-md border border-foreground bg-muted/40 px-3 py-2 text-xs font-medium text-foreground"
+              >
+                {formError}
+              </div>
+            ) : null}
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="application-cover-note"
+                  className="text-xs font-medium uppercase tracking-wider text-muted-foreground"
+                >
+                  Cover Note
+                </label>
+                <span className="text-xs text-muted-foreground">
+                  {trimmedNoteLength}/{MAX_COVER_NOTE_LENGTH} characters
+                </span>
+              </div>
+              <Textarea
+                id="application-cover-note"
+                value={coverNote}
+                onChange={(event) => setCoverNote(event.target.value)}
+                placeholder="Introduce your relevant experience, strengths, and interest in this role..."
+                rows={5}
+                maxLength={MAX_COVER_NOTE_LENGTH}
+                disabled={isSubmitting}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                  Portfolio Highlights (Optional)
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  Selected {selectedPortfolioIds.length} / {MAX_PORTFOLIO_SELECTIONS}
+                </span>
+              </div>
+
+              {portfolioState.status === 'loading' || portfolioState.status === 'idle' ? (
+                <div className="space-y-2">
+                  <LoadingIndicator showLabel label="Loading your portfolio..." />
+                  <Skeleton className="h-14 w-full" />
+                  <Skeleton className="h-14 w-full" />
+                </div>
+              ) : portfolioState.status === 'error' ? (
+                <ErrorState
+                  title="Unable to load portfolio items"
+                  message={portfolioState.message}
+                  onRetry={() => {
+                    setPortfolioState({ status: 'loading' });
+                    setPortfolioRetryToken((prev) => prev + 1);
+                  }}
+                />
+              ) : portfolioState.items.length === 0 ? (
+                <p className="rounded-md border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
+                  No portfolio items found. You can still submit your application with your cover
+                  note.
+                </p>
+              ) : (
+                <div className="max-h-64 space-y-2 overflow-y-auto rounded-md border border-border p-2">
+                  {portfolioState.items.map((item) => {
+                    const checked = selectedPortfolioIds.includes(item.id);
+                    const disabled =
+                      isSubmitting ||
+                      (!checked && selectedPortfolioIds.length >= MAX_PORTFOLIO_SELECTIONS);
+                    const previewUrl = item.media?.thumbnailUrl || item.media?.mediaUrl || null;
+
+                    return (
+                      <label
+                        key={item.id}
+                        className="flex cursor-pointer items-center gap-3 rounded border border-border bg-background p-2 hover:bg-muted/30"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          disabled={disabled}
+                          onCheckedChange={() => togglePortfolioItem(item.id)}
+                          aria-label={`Select portfolio item ${item.title}`}
+                        />
+                        {previewUrl ? (
+                          <span className="h-10 w-10 shrink-0 overflow-hidden rounded border border-border">
+                            <TalentMedia
+                              type={item.media.resourceType === 'VIDEO' ? 'video' : 'image'}
+                              src={previewUrl}
+                              alt={item.title}
+                              aspectRatio="1:1"
+                              objectFit="cover"
+                              className="h-full w-full border-0"
+                            />
+                          </span>
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-border bg-muted/30 text-xs text-muted-foreground"
+                          >
+                            N/A
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium text-foreground">
+                            {item.title}
+                          </span>
+                          {item.category ? (
+                            <span className="block text-xs text-muted-foreground">
+                              {item.category.name}
+                            </span>
+                          ) : null}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSubmitting}
+                onClick={() => setModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isSubmitting}>
+                {isSubmitting ? 'Submitting...' : 'Submit Application'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
