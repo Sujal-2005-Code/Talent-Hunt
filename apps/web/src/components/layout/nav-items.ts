@@ -31,7 +31,7 @@ export const PRIMARY_NAV_ITEMS: readonly NavItem[] = [
   {
     label: 'Opportunities',
     shortLabel: 'Jobs',
-    href: '/#opportunities',
+    href: '/opportunities',
     icon: 'briefcase',
   },
 ] as const;

@@ -1,5 +1,5 @@
 import { apiFetch } from '@/lib/api-client';
-import type { OrganizationVerificationStatus } from '@/lib/organizations-api';
+import type { OrganizationType, OrganizationVerificationStatus } from '@/lib/organizations-api';
 
 export type OpportunityType = 'JOB' | 'INTERNSHIP' | 'AUDITION' | 'FREELANCE';
 
@@ -197,6 +197,101 @@ export async function closeRecruiterOpportunity(
   const response = await apiFetch<ApiSuccessEnvelope<{ opportunity: RecruiterOpportunity }>>(
     `/api/recruiter/opportunities/${encodeURIComponent(opportunityId)}/close`,
     { method: 'POST' },
+  );
+  return response.data;
+}
+
+export interface PublicOpportunityOrganization {
+  name: string;
+  slug: string;
+  organizationType: OrganizationType;
+  logoUrl: string | null;
+  verificationStatus: OrganizationVerificationStatus;
+  isVerified: boolean;
+}
+
+export interface PublicOpportunityItem {
+  id: string;
+  type: OpportunityType;
+  title: string;
+  description: string;
+  requirements: string | null;
+  category: {
+    slug: string;
+    name: string;
+  } | null;
+  location: string | null;
+  isRemote: boolean;
+  compensationText: string | null;
+  deadlineAt: string | null;
+  publishedAt: string | null;
+  createdAt: string;
+  organization: PublicOpportunityOrganization;
+}
+
+export interface PublicOpportunitiesListResponse {
+  opportunities: PublicOpportunityItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface ListPublicOpportunitiesParams {
+  type?: OpportunityType;
+  category?: string;
+  remote?: boolean;
+  q?: string;
+  page?: number;
+  limit?: number;
+}
+
+export async function listPublicOpportunities(
+  params?: ListPublicOpportunitiesParams,
+  signal?: AbortSignal,
+): Promise<PublicOpportunitiesListResponse> {
+  const search = new URLSearchParams();
+  if (params?.type) {
+    search.set('type', params.type);
+  }
+  if (params?.category) {
+    search.set('category', params.category);
+  }
+  if (params?.remote !== undefined) {
+    search.set('remote', String(params.remote));
+  }
+  const trimmedQ = params?.q?.trim();
+  if (trimmedQ) {
+    search.set('q', trimmedQ);
+  }
+  if (params?.page !== undefined) {
+    search.set('page', String(params.page));
+  }
+  if (params?.limit !== undefined) {
+    search.set('limit', String(params.limit));
+  }
+
+  const queryString = search.toString();
+  const path = queryString ? `/api/opportunities?${queryString}` : '/api/opportunities';
+  const response = await apiFetch<ApiSuccessEnvelope<PublicOpportunitiesListResponse>>(path, {
+    method: 'GET',
+    signal,
+  });
+  return response.data;
+}
+
+export async function getPublicOpportunity(
+  opportunityId: string,
+  signal?: AbortSignal,
+): Promise<{ opportunity: PublicOpportunityItem }> {
+  const response = await apiFetch<ApiSuccessEnvelope<{ opportunity: PublicOpportunityItem }>>(
+    `/api/opportunities/${encodeURIComponent(opportunityId)}`,
+    {
+      method: 'GET',
+      signal,
+    },
   );
   return response.data;
 }
