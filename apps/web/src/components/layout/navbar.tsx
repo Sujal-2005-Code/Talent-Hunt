@@ -91,6 +91,14 @@ export function Navbar() {
                 </Button>
               ) : null}
               {isAuthorized(user, {
+                roles: ['RECRUITER'],
+                permissions: ['opportunity:manage_self'],
+              }) ? (
+                <Button variant="outline" size="sm" asChild>
+                  <Link href="/recruiter/opportunities">Manage Opportunities</Link>
+                </Button>
+              ) : null}
+              {isAuthorized(user, {
                 roles: ['ADMIN', 'SUPER_ADMIN'],
                 permissions: ['admin:access', 'competition:manage'],
               }) ? (
@@ -197,6 +205,16 @@ export function Navbar() {
                         <DialogClose asChild>
                           <Button variant="outline" className="w-full" asChild>
                             <Link href="/recruiter">Recruiter Dashboard</Link>
+                          </Button>
+                        </DialogClose>
+                      ) : null}
+                      {isAuthorized(user, {
+                        roles: ['RECRUITER'],
+                        permissions: ['opportunity:manage_self'],
+                      }) ? (
+                        <DialogClose asChild>
+                          <Button variant="outline" className="w-full" asChild>
+                            <Link href="/recruiter/opportunities">Manage Opportunities</Link>
                           </Button>
                         </DialogClose>
                       ) : null}

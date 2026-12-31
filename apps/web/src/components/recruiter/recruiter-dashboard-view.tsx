@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   Building2,
@@ -729,17 +730,22 @@ function RecruiterDashboardContent() {
             </CardDescription>
           </div>
           {orgsState.status === 'ready' && organizations.length > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setDashboardNotice(null);
-                setShowCreateForm((prev) => !prev);
-              }}
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              {showCreateForm ? 'Close Create Form' : 'New Organization'}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" asChild>
+                <Link href="/recruiter/opportunities">Manage Opportunities</Link>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setDashboardNotice(null);
+                  setShowCreateForm((prev) => !prev);
+                }}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {showCreateForm ? 'Close Create Form' : 'New Organization'}
+              </Button>
+            </div>
           ) : null}
         </CardHeader>
       </Card>
