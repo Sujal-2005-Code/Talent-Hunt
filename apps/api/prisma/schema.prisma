@@ -98,6 +98,16 @@ enum OpportunityStatus {
   @@map("opportunity_status")
 }
 
+enum OpportunityApplicationStatus {
+  SUBMITTED
+  REVIEWING
+  SHORTLISTED
+  ACCEPTED
+  REJECTED
+
+  @@map("opportunity_application_status")
+}
+
 enum ProfileVisibility {
   PRIVATE
   PUBLIC
@@ -445,6 +455,7 @@ model User {
   organizationMemberships     OrganizationMember[]               @relation("OrganizationMembership")
   orgVerificationAudits       OrganizationVerificationAuditLog[] @relation("OrganizationVerificationAuditActor")
   createdOpportunities        Opportunity[]                      @relation("OpportunityCreator")
+  opportunityApplications     OpportunityApplication[]
 
   @@index([status])
   @@index([createdAt])
@@ -1696,13 +1707,33 @@ model Opportunity {
   createdAt        DateTime          @default(now()) @map("created_at")
   updatedAt        DateTime          @updatedAt @map("updated_at")
 
-  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdBy    User            @relation("OpportunityCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  category     TalentCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  organization Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User                     @relation("OpportunityCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  category     TalentCategory?          @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  applications OpportunityApplication[]
 
   @@index([organizationId, status, createdAt])
   @@index([status, type, categoryId, createdAt])
   @@index([createdById])
   @@index([deadlineAt])
   @@map("opportunities")
+}
+
+model OpportunityApplication {
+  id                   String                       @id @default(cuid())
+  opportunityId        String                       @map("opportunity_id")
+  applicantId          String                       @map("applicant_id")
+  coverNote            String                       @map("cover_note") @db.VarChar(3000)
+  portfolioItemIdsJson Json                         @map("portfolio_item_ids_json")
+  status               OpportunityApplicationStatus @default(SUBMITTED)
+  createdAt            DateTime                     @default(now()) @map("created_at")
+  updatedAt            DateTime                     @updatedAt @map("updated_at")
+
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  applicant   User        @relation(fields: [applicantId], references: [id], onDelete: Restrict)
+
+  @@unique([opportunityId, applicantId])
+  @@index([applicantId, createdAt])
+  @@index([opportunityId, status, createdAt])
+  @@map("opportunity_applications")
 }

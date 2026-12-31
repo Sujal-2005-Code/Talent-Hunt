@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import {
   MediaProcessingStatus,
+  MediaResourceType,
+  OpportunityApplicationStatus,
   OpportunityStatus,
   OpportunityType,
   OrganizationMemberRole,
@@ -17,6 +19,11 @@ import {
 import type { SessionAuthenticatedUser } from '../auth/session.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateOpportunityDto } from './dto/create-opportunity.dto';
+import { CreateOpportunityApplicationDto } from './dto/create-opportunity-application.dto';
+import {
+  DEFAULT_MY_APPLICATIONS_LIMIT,
+  ListMyApplicationsQueryDto,
+} from './dto/list-my-applications-query.dto';
 import {
   DEFAULT_PUBLIC_OPPORTUNITIES_LIMIT,
   ListPublicOpportunitiesQueryDto,
@@ -140,6 +147,84 @@ const PUBLIC_OPPORTUNITY_SELECT = {
 
 type PublicOpportunityRecord = Prisma.OpportunityGetPayload<{
   select: typeof PUBLIC_OPPORTUNITY_SELECT;
+}>;
+
+export interface CreatorApplicationPortfolioItem {
+  id: string;
+  title: string;
+  resourceType: MediaResourceType;
+  mediaUrl: string;
+  thumbnailUrl: string | null;
+}
+
+export interface CreatorOpportunityApplicationItem {
+  id: string;
+  opportunityId: string;
+  status: OpportunityApplicationStatus;
+  coverNote: string;
+  portfolioItems: CreatorApplicationPortfolioItem[];
+  createdAt: string;
+  updatedAt: string;
+  opportunity: {
+    id: string;
+    type: OpportunityType;
+    title: string;
+    status: OpportunityStatus;
+    location: string | null;
+    isRemote: boolean;
+    deadlineAt: string | null;
+    organization: PublicOpportunityOrganization;
+  };
+}
+
+export interface CreatorApplicationsListResponse {
+  applications: CreatorOpportunityApplicationItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+const CREATOR_APPLICATION_SELECT = {
+  id: true,
+  opportunityId: true,
+  status: true,
+  coverNote: true,
+  portfolioItemIdsJson: true,
+  createdAt: true,
+  updatedAt: true,
+  opportunity: {
+    select: {
+      id: true,
+      type: true,
+      title: true,
+      status: true,
+      location: true,
+      isRemote: true,
+      deadlineAt: true,
+      organization: {
+        select: {
+          name: true,
+          slug: true,
+          organizationType: true,
+          verificationStatus: true,
+          logoMedia: {
+            select: {
+              secureUrl: true,
+              status: true,
+              deletedAt: true,
+            },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.OpportunityApplicationSelect;
+
+type CreatorApplicationRecord = Prisma.OpportunityApplicationGetPayload<{
+  select: typeof CREATOR_APPLICATION_SELECT;
 }>;
 
 const OPPORTUNITY_INCLUDE = {
@@ -521,6 +606,315 @@ export class OpportunitiesService {
     }
 
     return { opportunity: this.toPublicOpportunityItem(record) };
+  }
+
+  async applyToOpportunity(
+    authUser: SessionAuthenticatedUser,
+    rawOpportunityId: string,
+    dto: CreateOpportunityApplicationDto,
+    now: Date = new Date(),
+  ): Promise<{ application: CreatorOpportunityApplicationItem }> {
+    const opportunityId = this.validateId(rawOpportunityId, 'opportunity');
+    const coverNote = dto.coverNote.trim();
+    if (!coverNote) {
+      throw new BadRequestException('Cover note is required.');
+    }
+
+    const uniquePortfolioItemIds = Array.from(new Set(dto.portfolioItemIds ?? []));
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const existing = await this.lockOpportunityRow(tx, opportunityId);
+
+        if (existing.status === OpportunityStatus.DRAFT) {
+          throw new NotFoundException('Opportunity not found.');
+        }
+
+        const organization = await tx.organization.findUnique({
+          where: { id: existing.organizationId },
+          select: { verificationStatus: true },
+        });
+        if (
+          !organization ||
+          organization.verificationStatus !== OrganizationVerificationStatus.VERIFIED
+        ) {
+          throw new ConflictException(
+            'Applications are not available for unverified organizations.',
+          );
+        }
+
+        if (existing.status !== OpportunityStatus.OPEN) {
+          throw new ConflictException(
+            `Applications are closed because this opportunity is ${existing.status}.`,
+          );
+        }
+
+        if (existing.deadlineAt && existing.deadlineAt <= now) {
+          throw new ConflictException('The application deadline for this opportunity has passed.');
+        }
+
+        const portfolioMap = await this.validateAndResolveApplicantPortfolioItems(
+          tx,
+          authUser.id,
+          uniquePortfolioItemIds,
+        );
+
+        const created = await tx.opportunityApplication.create({
+          data: {
+            opportunityId,
+            applicantId: authUser.id,
+            coverNote,
+            portfolioItemIdsJson: uniquePortfolioItemIds,
+            status: OpportunityApplicationStatus.SUBMITTED,
+          },
+          select: CREATOR_APPLICATION_SELECT,
+        });
+
+        return {
+          application: this.toCreatorApplicationItem(created, portfolioMap),
+        };
+      });
+    } catch (error: unknown) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('You have already applied to this opportunity.');
+      }
+      throw error;
+    }
+  }
+
+  async getMyOpportunityApplication(
+    authUser: SessionAuthenticatedUser,
+    rawOpportunityId: string,
+  ): Promise<{ application: CreatorOpportunityApplicationItem | null }> {
+    const opportunityId = this.validateId(rawOpportunityId, 'opportunity');
+
+    const record = await this.prisma.opportunityApplication.findUnique({
+      where: {
+        opportunityId_applicantId: {
+          opportunityId,
+          applicantId: authUser.id,
+        },
+      },
+      select: CREATOR_APPLICATION_SELECT,
+    });
+
+    if (!record) {
+      return { application: null };
+    }
+
+    const portfolioIds = this.extractPortfolioIds(record.portfolioItemIdsJson);
+    const portfolioMap = await this.resolveOwnedPortfolioItemsMap(
+      this.prisma,
+      authUser.id,
+      portfolioIds,
+    );
+
+    return {
+      application: this.toCreatorApplicationItem(record, portfolioMap),
+    };
+  }
+
+  async listMyApplications(
+    authUser: SessionAuthenticatedUser,
+    query: ListMyApplicationsQueryDto,
+  ): Promise<CreatorApplicationsListResponse> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? DEFAULT_MY_APPLICATIONS_LIMIT;
+    const where: Prisma.OpportunityApplicationWhereInput = {
+      applicantId: authUser.id,
+    };
+
+    const [total, rows] = await Promise.all([
+      this.prisma.opportunityApplication.count({ where }),
+      this.prisma.opportunityApplication.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+        select: CREATOR_APPLICATION_SELECT,
+      }),
+    ]);
+
+    const allPortfolioIds = Array.from(
+      new Set(rows.flatMap((row) => this.extractPortfolioIds(row.portfolioItemIdsJson))),
+    );
+    const portfolioMap = await this.resolveOwnedPortfolioItemsMap(
+      this.prisma,
+      authUser.id,
+      allPortfolioIds,
+    );
+
+    return {
+      applications: rows.map((row) => this.toCreatorApplicationItem(row, portfolioMap)),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  private async validateAndResolveApplicantPortfolioItems(
+    tx: Prisma.TransactionClient,
+    applicantId: string,
+    portfolioItemIds: string[],
+  ): Promise<Map<string, CreatorApplicationPortfolioItem>> {
+    if (portfolioItemIds.length === 0) {
+      return new Map();
+    }
+
+    const rows = await tx.portfolioItem.findMany({
+      where: { id: { in: portfolioItemIds } },
+      select: {
+        id: true,
+        userId: true,
+        title: true,
+        mediaAsset: {
+          select: {
+            resourceType: true,
+            secureUrl: true,
+            thumbnailUrl: true,
+            deletedAt: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const resolved = new Map<string, CreatorApplicationPortfolioItem>();
+
+    for (const itemId of portfolioItemIds) {
+      const item = byId.get(itemId);
+      if (!item) {
+        throw new BadRequestException('Selected portfolio item does not exist.');
+      }
+      if (item.userId !== applicantId) {
+        throw new ForbiddenException('You can only attach your own portfolio items.');
+      }
+      if (
+        item.mediaAsset.deletedAt !== null ||
+        item.mediaAsset.status !== MediaProcessingStatus.READY ||
+        !item.mediaAsset.secureUrl
+      ) {
+        throw new BadRequestException('Selected portfolio item media is inactive or unavailable.');
+      }
+
+      resolved.set(item.id, {
+        id: item.id,
+        title: item.title,
+        resourceType: item.mediaAsset.resourceType,
+        mediaUrl: item.mediaAsset.secureUrl,
+        thumbnailUrl: item.mediaAsset.thumbnailUrl ?? null,
+      });
+    }
+
+    return resolved;
+  }
+
+  private async resolveOwnedPortfolioItemsMap(
+    db: Prisma.TransactionClient | PrismaService,
+    applicantId: string,
+    portfolioItemIds: string[],
+  ): Promise<Map<string, CreatorApplicationPortfolioItem>> {
+    if (portfolioItemIds.length === 0) {
+      return new Map();
+    }
+
+    const rows = await db.portfolioItem.findMany({
+      where: {
+        id: { in: portfolioItemIds },
+        userId: applicantId,
+      },
+      select: {
+        id: true,
+        title: true,
+        mediaAsset: {
+          select: {
+            resourceType: true,
+            secureUrl: true,
+            thumbnailUrl: true,
+            deletedAt: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    const map = new Map<string, CreatorApplicationPortfolioItem>();
+    for (const item of rows) {
+      if (
+        item.mediaAsset.deletedAt !== null ||
+        item.mediaAsset.status !== MediaProcessingStatus.READY ||
+        !item.mediaAsset.secureUrl
+      ) {
+        continue;
+      }
+      map.set(item.id, {
+        id: item.id,
+        title: item.title,
+        resourceType: item.mediaAsset.resourceType,
+        mediaUrl: item.mediaAsset.secureUrl,
+        thumbnailUrl: item.mediaAsset.thumbnailUrl ?? null,
+      });
+    }
+    return map;
+  }
+
+  private extractPortfolioIds(raw: Prisma.JsonValue): string[] {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter((item): item is string => typeof item === 'string');
+  }
+
+  private toCreatorApplicationItem(
+    record: CreatorApplicationRecord,
+    portfolioMap: Map<string, CreatorApplicationPortfolioItem>,
+  ): CreatorOpportunityApplicationItem {
+    const portfolioIds = this.extractPortfolioIds(record.portfolioItemIdsJson);
+    const portfolioItems = portfolioIds
+      .map((id) => portfolioMap.get(id))
+      .filter((item): item is CreatorApplicationPortfolioItem => Boolean(item));
+
+    const logoUrl =
+      record.opportunity.organization.logoMedia &&
+      record.opportunity.organization.logoMedia.deletedAt === null &&
+      record.opportunity.organization.logoMedia.status === MediaProcessingStatus.READY
+        ? (record.opportunity.organization.logoMedia.secureUrl ?? null)
+        : null;
+
+    return {
+      id: record.id,
+      opportunityId: record.opportunityId,
+      status: record.status,
+      coverNote: record.coverNote,
+      portfolioItems,
+      createdAt: record.createdAt.toISOString(),
+      updatedAt: record.updatedAt.toISOString(),
+      opportunity: {
+        id: record.opportunity.id,
+        type: record.opportunity.type,
+        title: record.opportunity.title,
+        status: record.opportunity.status,
+        location: record.opportunity.location,
+        isRemote: record.opportunity.isRemote,
+        deadlineAt: record.opportunity.deadlineAt
+          ? record.opportunity.deadlineAt.toISOString()
+          : null,
+        organization: {
+          name: record.opportunity.organization.name,
+          slug: record.opportunity.organization.slug,
+          organizationType: record.opportunity.organization.organizationType,
+          logoUrl,
+          verificationStatus: record.opportunity.organization.verificationStatus,
+          isVerified:
+            record.opportunity.organization.verificationStatus ===
+            OrganizationVerificationStatus.VERIFIED,
+        },
+      },
+    };
   }
 
   private toPublicOpportunityItem(record: PublicOpportunityRecord): PublicOpportunityItem {

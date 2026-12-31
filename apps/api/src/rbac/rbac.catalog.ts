@@ -36,6 +36,7 @@ export const PERMISSION_KEYS = [
   'recruiter:manage_org',
   'organization:verify',
   'opportunity:manage_self',
+  'opportunity:apply',
   'competition:view_assigned',
   'competition:score_assigned',
   'moderation:review_reports',
@@ -139,6 +140,10 @@ export const PERMISSION_DEFINITIONS: readonly PermissionDefinition[] = [
     description: 'Review and approve or reject organization verification requests',
   },
   { key: 'opportunity:manage_self', description: 'Create and manage own opportunity listings' },
+  {
+    key: 'opportunity:apply',
+    description: 'Apply to open opportunities and view own applications',
+  },
   { key: 'competition:view_assigned', description: 'View assigned competition submissions' },
   { key: 'competition:score_assigned', description: 'Evaluate assigned competition submissions' },
   { key: 'moderation:review_reports', description: 'Review user and content moderation reports' },
@@ -159,6 +164,7 @@ export const ROLE_PERMISSION_MAP: Record<PlatformRole, readonly PermissionKey[]>
     'content:publish_self',
     'content:engage',
     'competition:participate',
+    'opportunity:apply',
   ],
   [UserRole.RECRUITER]: [
     'profile:read_self',
